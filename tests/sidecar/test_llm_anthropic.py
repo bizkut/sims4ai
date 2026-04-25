@@ -8,7 +8,7 @@ from simai_sidecar.llm.base import Message, TextReply
 
 
 @pytest.mark.asyncio
-async def test_anthropic_generate_returns_text(monkeypatch):
+async def test_anthropic_generate_returns_text():
     fake = MagicMock()
     fake.messages.create = AsyncMock(
         return_value=MagicMock(
@@ -28,7 +28,7 @@ async def test_anthropic_generate_returns_text(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_anthropic_propagates_provider_error(monkeypatch):
+async def test_anthropic_propagates_provider_error():
     from anthropic import APIStatusError
 
     fake = MagicMock()
