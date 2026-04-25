@@ -1,0 +1,100 @@
+import pytest
+
+from simai_sidecar.errors import ChainExhaustedError, ProviderError
+from simai_sidecar.llm.base import Message, ProviderHealth, TextReply, ToolSchema
+from simai_sidecar.llm.chain import ProviderChain
+
+
+class _FakeProvider:
+    supports_streaming = True
+
+    def __init__(self, name: str, supports_tools: bool = False, behavior=None):
+        self.name = name
+        self.supports_tools = supports_tools
+        self._behavior = behavior or (lambda: TextReply(text=f"hi from {name}", provider=name))
+        self.calls = 0
+
+    async def generate(self, system, messages, tools=None, max_tokens=512, timeout_s=20.0):
+        self.calls += 1
+        result = self._behavior()
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def health(self):
+        return ProviderHealth(name=self.name, healthy=True)
+
+
+@pytest.mark.asyncio
+async def test_first_provider_wins():
+    a = _FakeProvider("a")
+    b = _FakeProvider("b")
+    chain = ProviderChain([a, b])
+    reply = await chain.generate("sys", [Message(role="user", content="hi")])
+    assert isinstance(reply, TextReply)
+    assert reply.provider == "a"
+    assert a.calls == 1
+    assert b.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_falls_through_on_provider_error():
+    a = _FakeProvider("a", behavior=lambda: ProviderError("down", code="PROVIDER_UNAVAILABLE"))
+    b = _FakeProvider("b")
+    chain = ProviderChain([a, b])
+    reply = await chain.generate("sys", [Message(role="user", content="hi")])
+    assert reply.provider == "b"
+    assert a.calls == 1
+    assert b.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_does_not_fall_through_on_bad_request():
+    a = _FakeProvider("a", behavior=lambda: ProviderError("bad input", code="PROVIDER_BAD_REQUEST"))
+    b = _FakeProvider("b")
+    chain = ProviderChain([a, b])
+    with pytest.raises(ProviderError):
+        await chain.generate("sys", [Message(role="user", content="hi")])
+    assert b.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_skips_provider_when_tools_required_but_not_supported():
+    a = _FakeProvider("a", supports_tools=False)
+    b = _FakeProvider("b", supports_tools=True)
+    chain = ProviderChain([a, b])
+    reply = await chain.generate("sys", [Message(role="user", content="hi")], tools=[ToolSchema(name="t", description="", parameters={})])
+    assert reply.provider == "b"
+    assert a.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_chain_exhausted_raises():
+    a = _FakeProvider("a", behavior=lambda: ProviderError("down"))
+    b = _FakeProvider("b", behavior=lambda: ProviderError("down"))
+    chain = ProviderChain([a, b])
+    with pytest.raises(ChainExhaustedError):
+        await chain.generate("sys", [Message(role="user", content="hi")])
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_skips_cold_provider():
+    a = _FakeProvider("a", behavior=lambda: ProviderError("down"))
+    b = _FakeProvider("b")
+    chain = ProviderChain([a, b], failures_to_open=2, cooldown_s=60)
+    # First two calls trip the breaker on `a`
+    await chain.generate("sys", [Message(role="user", content="x")])
+    await chain.generate("sys", [Message(role="user", content="x")])
+    a.calls = 0
+    # Third call should skip `a` because the breaker is cold
+    await chain.generate("sys", [Message(role="user", content="x")])
+    assert a.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_health_aggregates_per_provider():
+    a = _FakeProvider("a")
+    b = _FakeProvider("b")
+    chain = ProviderChain([a, b])
+    healths = await chain.health()
+    assert {h.name for h in healths} == {"a", "b"}
