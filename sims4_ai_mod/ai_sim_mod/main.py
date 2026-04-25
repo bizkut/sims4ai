@@ -9,7 +9,7 @@ import uuid
 
 import sims4.commands
 
-from . import http_client
+from . import http_client, tool_executor
 from . import sim_context as _sim_context
 from .chat_ui import show_cheat_output, show_sim_message
 
@@ -86,6 +86,11 @@ def cmd_chat(*args, _connection=None):
     def _worker():
         try:
             resp = http_client.post_chat(body)
+            while resp.get("tool_calls"):
+                results = {}
+                for tc in resp["tool_calls"]:
+                    results[tc["id"]] = tool_executor.execute(tc["name"], tc.get("args", {}), sim_info=sim_info)
+                resp = http_client.post_tools_result({"request_id": body["request_id"], "results": results})
         except http_client.SimAIClientError as e:
             _handle_client_error(e, _connection)
             return
@@ -116,6 +121,11 @@ def cmd_hey(_connection=None):
     def _worker():
         try:
             resp = http_client.post_hey(body)
+            while resp.get("tool_calls"):
+                results = {}
+                for tc in resp["tool_calls"]:
+                    results[tc["id"]] = tool_executor.execute(tc["name"], tc.get("args", {}), sim_info=sim_info)
+                resp = http_client.post_tools_result({"request_id": body["request_id"], "results": results})
         except http_client.SimAIClientError as e:
             _handle_client_error(e, _connection)
             return
