@@ -22,6 +22,8 @@ def client(tmp_simai_home: Path, monkeypatch):
         return_value=[ProviderHealth(name="ollama", healthy=True), ProviderHealth(name="anthropic", healthy=False, last_error="no key")]
     )
     app.state.llm_chain = fake_chain
+    from simai_sidecar.memory.none import NoneMemoryProvider
+    app.state.memory = NoneMemoryProvider()
     return TestClient(app), token, fake_chain
 
 
@@ -69,3 +71,61 @@ def test_status_reports_chain_health(client):
     by_name = {entry["name"]: entry for entry in body["chain"]}
     assert by_name["ollama"]["healthy"] is True
     assert by_name["anthropic"]["healthy"] is False
+
+
+def test_chat_persists_to_memory_and_recalls(client):
+    c, token, fake_chain = client
+    # First call: stash the player message into memory
+    r1 = c.post(
+        "/v1/chat",
+        json={
+            "request_id": "req-1",
+            "scope": {"player_id": "p", "save_id": "s", "sim_id": "1"},
+            "player_message": "I removed your pool ladder",
+            "sim_context": {},
+        },
+        headers={"X-SimAI-Token": token},
+    )
+    assert r1.status_code == 200
+
+    # Spy on the chain's `generate` calls
+    captured_systems: list[str] = []
+
+    async def spy_generate(system, messages, tools=None, max_tokens=512):
+        _ = messages, tools, max_tokens
+        captured_systems.append(system)
+        from simai_sidecar.llm.base import TextReply
+        return TextReply(text="*hides*", provider="ollama")
+
+    fake_chain.generate.side_effect = spy_generate
+
+    r2 = c.post(
+        "/v1/chat",
+        json={
+            "request_id": "req-2",
+            "scope": {"player_id": "p", "save_id": "s", "sim_id": "1"},
+            "player_message": "What did you say earlier?",
+            "sim_context": {},
+        },
+        headers={"X-SimAI-Token": token},
+    )
+    assert r2.status_code == 200
+    # The recalled memory should appear in the system prompt of the second call
+    assert any("ladder" in s for s in captured_systems)
+
+
+def test_reset_clears_memory_for_scope(client):
+    c, token, _ = client
+    c.post(
+        "/v1/chat",
+        json={"request_id": "x", "scope": {"player_id": "p", "save_id": "s", "sim_id": "1"},
+              "player_message": "alpha", "sim_context": {}},
+        headers={"X-SimAI-Token": token},
+    )
+    r = c.post(
+        "/v1/reset",
+        json={"sim_id": "1", "save_id": "s", "scope": "session"},
+        headers={"X-SimAI-Token": token},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True

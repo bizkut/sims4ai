@@ -81,6 +81,8 @@ def build_app() -> FastAPI:
     cfg = load_config()
     app.state.cfg = cfg
     app.state.llm_chain = build_chain(cfg.llm)
+    from .memory.builder import build_memory_provider
+    app.state.memory = build_memory_provider(cfg.memory)
 
     @app.exception_handler(SimAIError)
     async def _simai_error_handler(_request: Request, exc: SimAIError) -> JSONResponse:
@@ -101,18 +103,34 @@ def build_app() -> FastAPI:
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
     ) -> JSONResponse:
         _require_token(x_simai_token)
+        from .memory.hooks import consolidate, format_memories_for_prompt, recall
+
         chain = app.state.llm_chain
-        # Phase 2: minimal prompt assembly. Real prompts arrive in Phase 5.
-        system = "You are a Sim. Reply briefly in-character." + _format_sim_context(body.sim_context)
+        memory = app.state.memory
+        scope = (body.scope.player_id, body.scope.save_id, body.scope.sim_id)
+
+        memories = await recall(
+            memory,
+            scope,
+            query=body.player_message or "greet the player",
+            k=5,
+        )
+        system = (
+            "You are a Sim. Reply briefly in-character."
+            + format_memories_for_prompt(memories)
+            + _format_sim_context(body.sim_context)
+        )
         messages = []
         if body.player_message:
             messages.append(Message(role="user", content=body.player_message))
         else:
             messages.append(Message(role="user", content="(player just opened the chat — greet them)"))
         reply = await chain.generate(system=system, messages=messages)
-        # In Phase 2 we only handle TextReply; tool_calls path lights up in Phase 6.
         text = getattr(reply, "text", "")
         provider = getattr(reply, "provider", "unknown")
+
+        await consolidate(memory, scope, player_msg=body.player_message, assistant_reply=text)
+
         return JSONResponse(
             content=ChatResponse(
                 request_id=body.request_id, reply=text, provider=provider
@@ -131,9 +149,18 @@ def build_app() -> FastAPI:
             "memory_provider": app.state.cfg.memory.provider,
         }
 
-    @app.post("/v1/reset", status_code=501)
-    async def reset(_req: ResetRequest, x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token")) -> dict:
+    @app.post("/v1/reset")
+    async def reset(
+        body: ResetRequest,
+        x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+    ) -> dict:
         _require_token(x_simai_token)
-        return {"ok": False, "phase": "stub"}
+        # In v1 the player_id is sourced from .ts4script; treat it as opaque here.
+        # The reset request only carries (sim_id, save_id, scope).
+        # Use a "*" wildcard player_id; providers honor it across all player ids.
+        memory = app.state.memory
+        wildcard_scope = ("*", body.save_id, body.sim_id)
+        await memory.reset(wildcard_scope, scope=body.scope)
+        return {"ok": True}
 
     return app

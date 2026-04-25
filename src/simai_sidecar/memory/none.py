@@ -33,9 +33,13 @@ class NoneMemoryProvider:
     async def reset(self, key: MemKey, scope: ResetScope = "session") -> None:
         if scope == "all":
             self._store.clear()
-        elif scope == "save":
-            for k in list(self._store):
-                if k[0] == key[0] and k[1] == key[1]:
-                    del self._store[k]
-        else:  # session or sim — both wipe this exact key
-            self._store.pop(key, None)
+            return
+        player, save, sim = key
+        for k in list(self._store):
+            kp, ks, ksm = k
+            if scope == "save":
+                if (player == "*" or kp == player) and ks == save:
+                    self._store.pop(k, None)
+            else:  # session or sim
+                if (player == "*" or kp == player) and ks == save and ksm == sim:
+                    self._store.pop(k, None)
