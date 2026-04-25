@@ -53,6 +53,9 @@ target-version = "py312"
 select = ["E", "F", "I", "B", "UP", "N", "RUF"]
 ignore = ["E501"]   # handled by formatter
 
+[tool.ruff.lint.per-file-ignores]
+"sims4_ai_mod/**/*.py" = ["UP", "N818"]   # py3.7-compatible; preserve %-format and exception names
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
