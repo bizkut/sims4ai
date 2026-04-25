@@ -13,7 +13,6 @@ from . import __version__
 from .auth import read_token, verify_token
 from .config import load_config
 from .errors import AuthError, SimAIError
-from .llm.base import Message
 from .llm.builder import build_chain
 
 log = logging.getLogger(__name__)
@@ -103,34 +102,28 @@ def build_app() -> FastAPI:
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
     ) -> JSONResponse:
         _require_token(x_simai_token)
-        from .memory.hooks import consolidate, format_memories_for_prompt, recall
+        from .agent.graph import run_graph
+        from .agent.state import AgentState
+        from .agent.state import Scope as AgentScope
 
         chain = app.state.llm_chain
         memory = app.state.memory
-        scope = (body.scope.player_id, body.scope.save_id, body.scope.sim_id)
 
-        memories = await recall(
-            memory,
-            scope,
-            query=body.player_message or "greet the player",
-            k=5,
+        state = AgentState(
+            request_id=body.request_id,
+            scope=AgentScope(
+                player_id=body.scope.player_id,
+                save_id=body.scope.save_id,
+                sim_id=body.scope.sim_id,
+            ),
+            autonomy=app.state.cfg.agent.autonomy,
+            sim_context=body.sim_context,
+            player_message=body.player_message,
         )
-        system = (
-            "You are a Sim. Reply briefly in-character."
-            + format_memories_for_prompt(memories)
-            + _format_sim_context(body.sim_context)
-        )
-        messages = []
-        if body.player_message:
-            messages.append(Message(role="user", content=body.player_message))
-        else:
-            messages.append(Message(role="user", content="(player just opened the chat — greet them)"))
-        reply = await chain.generate(system=system, messages=messages)
-        text = getattr(reply, "text", "")
-        provider = getattr(reply, "provider", "unknown")
+        result = await run_graph(state, chain=chain, memory=memory)
 
-        await consolidate(memory, scope, player_msg=body.player_message, assistant_reply=text)
-
+        text = result.final_reply or ""
+        provider = result.provider_used or "unknown"
         return JSONResponse(
             content=ChatResponse(
                 request_id=body.request_id, reply=text, provider=provider
