@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -11,7 +12,7 @@ from pydantic import BaseModel
 
 from . import __version__
 from .auth import read_token, verify_token
-from .config import load_config
+from .config import AutonomyLevel, load_config
 from .errors import AuthError, SimAIError
 from .llm.builder import build_chain
 
@@ -72,6 +73,21 @@ class ResetRequest(BaseModel):
 class ToolsResultRequest(BaseModel):
     request_id: str
     results: dict[str, Any]
+
+
+class AutonomyRequest(BaseModel):
+    level: AutonomyLevel
+
+
+_AUTONOMY_RE = re.compile(r'^(\s*)autonomy\s*=\s*.*$', re.MULTILINE)
+
+
+def _replace_autonomy_in_toml(toml_text: str, level: str) -> str:
+    if _AUTONOMY_RE.search(toml_text):
+        return _AUTONOMY_RE.sub(rf'\1autonomy = "{level}"', toml_text, count=1)
+    if "[agent]" in toml_text:
+        return toml_text.replace("[agent]\n", f'[agent]\nautonomy = "{level}"\n', 1)
+    return toml_text + f'\n[agent]\nautonomy = "{level}"\n'
 
 
 def _format_sim_context(ctx: dict[str, Any]) -> str:
@@ -284,5 +300,21 @@ def build_app() -> FastAPI:
         wildcard_scope = ("*", body.save_id, body.sim_id)
         await memory.reset(wildcard_scope, scope=body.scope)
         return {"ok": True}
+
+    @app.post("/v1/config/autonomy")
+    async def set_autonomy(
+        body: AutonomyRequest,
+        x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+    ) -> dict:
+        _require_token(x_simai_token)
+        cfg = app.state.cfg
+        cfg.agent.autonomy = body.level
+        if cfg.agent.persist_runtime_changes:
+            from .config import get_simai_home
+            path = get_simai_home() / "sidecar.toml"
+            existing = path.read_text() if path.exists() else ""
+            new = _replace_autonomy_in_toml(existing, body.level)
+            path.write_text(new)
+        return {"ok": True, "level": body.level}
 
     return app

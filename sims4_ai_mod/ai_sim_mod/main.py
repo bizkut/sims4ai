@@ -173,6 +173,18 @@ def cmd_reset(_connection=None):
         _handle_client_error(e, _connection)
 
 
+@sims4.commands.Command("ai.autonomy", command_type=sims4.commands.CommandType.Live)
+def cmd_autonomy(level=None, _connection=None):
+    if level is None or level not in ("off", "observe", "suggest", "semi", "full"):
+        show_cheat_output("[SimAI] usage: ai.autonomy <off|observe|suggest|semi|full>", _connection)
+        return
+    try:
+        resp = http_client.post_autonomy({"level": level})
+        show_cheat_output("[SimAI] autonomy: %s" % resp.get("level", level), _connection)
+    except http_client.SimAIClientError as e:
+        _handle_client_error(e, _connection)
+
+
 @sims4.commands.Command("ai.help", command_type=sims4.commands.CommandType.Live)
 def cmd_help(_connection=None):
     lines = [
