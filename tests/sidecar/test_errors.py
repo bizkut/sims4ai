@@ -16,3 +16,12 @@ def test_config_error_default_code():
 def test_auth_error_default_code():
     e = AuthError("token mismatch")
     assert e.code == "AUTH_TOKEN_MISMATCH"
+
+
+def test_subclass_code_can_be_overridden():
+    assert ConfigError("x", code="CUSTOM").code == "CUSTOM"
+
+
+def test_hint_defaults_to_none():
+    e = SimAIError("x")
+    assert e.hint is None
