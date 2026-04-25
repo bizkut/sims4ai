@@ -54,8 +54,27 @@ def _async(fn, *args, **kwargs):
     t.start()
 
 
+_FRIENDLY_ERRORS = {
+    "SIDECAR_UNREACHABLE": "[plug] SimAI sidecar isn't running. Start `simai-sidecar run` and try again.",
+    "AUTH_TOKEN_MISMATCH": "[key] SimAI token mismatch. Run `simai-sidecar init` to regenerate.",
+    "PROVIDER_CHAIN_EXHAUSTED": "*my brain feels foggy, Player - try in a second*",
+    "RATE_LIMITED": "*Ugh, my brain is overloaded... try again in a sec.*",
+    "TIMEOUT": "*...sorry, I spaced out. Ask again?*",
+    "TOOL_BLOCKED": "*I'm not allowed to do that right now.*",
+    "PLAYER_PRIORITY_LOCK": "*you just told me to do something - let me finish first.*",
+}
+
+
+def render_friendly_error(code, message, hint):
+    _ = hint
+    if code in _FRIENDLY_ERRORS:
+        return _FRIENDLY_ERRORS[code]
+    return message
+
+
 def _handle_client_error(err, _connection):
-    show_cheat_output("[SimAI] %s" % err, _connection)
+    text = render_friendly_error(getattr(err, "code", "SIMAI_CLIENT_ERROR"), str(err), getattr(err, "hint", None))
+    show_cheat_output("[SimAI] %s" % text, _connection)
     if getattr(err, "hint", None):
         show_cheat_output("[SimAI] hint: %s" % err.hint, _connection)
 
