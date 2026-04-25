@@ -21,11 +21,13 @@ def test_generate_token_writes_file_with_restricted_perms(tmp_simai_home: Path):
 
 
 def test_read_token_round_trip(tmp_simai_home: Path):
+    assert tmp_simai_home.exists()
     token = generate_token()
     assert read_token() == token
 
 
 def test_read_token_missing_raises(tmp_simai_home: Path):
+    assert tmp_simai_home.exists()
     with pytest.raises(AuthError):
         read_token()
 
@@ -37,5 +39,6 @@ def test_verify_token_constant_time_compare():
 
 
 def test_port_round_trip(tmp_simai_home: Path):
+    assert tmp_simai_home.exists()
     write_port(8770)
     assert read_port() == 8770
