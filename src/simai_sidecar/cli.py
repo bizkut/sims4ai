@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from pathlib import Path
 
 from .auth import generate_token, write_port
 from .config import get_simai_home, load_config
@@ -77,8 +78,85 @@ def cmd_run(argv: list[str]) -> int:
 
 
 def cmd_doctor(argv: list[str]) -> int:
-    """Stub — implemented in Phase 8."""
-    print("simai-sidecar doctor: not yet implemented (Phase 8)")
+    parser = argparse.ArgumentParser(prog="simai-sidecar doctor")
+    parser.parse_args(argv)
+
+    import platform
+    import socket
+    import sys as _sys
+
+    print("SimAI sidecar - doctor")
+    print("-" * 40)
+    print(f"Python:       {platform.python_version()} ({_sys.executable})")
+    home = get_simai_home()
+    print(f"SIMAI_HOME:   {home}")
+
+    cfg_path = home / "sidecar.toml"
+    print(f"config:       {cfg_path} ({'exists' if cfg_path.exists() else 'MISSING'})")
+    token_path = home / "token"
+    print(f"token:        {token_path} ({'exists' if token_path.exists() else 'MISSING - run `simai-sidecar init`'})")
+    if token_path.exists():
+        import os
+        import stat
+        if os.name == "posix":
+            mode = stat.S_IMODE(token_path.stat().st_mode)
+            print(f"  perms:      0o{mode:o} {'(ok)' if mode == 0o600 else '(WARNING: not 0600)'}")
+
+    try:
+        cfg = load_config()
+        print(f"chain:        {cfg.llm.chain}")
+        print(f"memory:       {cfg.memory.provider}")
+        print(f"autonomy:     {cfg.agent.autonomy}")
+    except Exception as e:
+        print(f"config load:  FAILED - {e}")
+        return 0
+
+    # Port check
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", cfg.network.port))
+        port_status = "free"
+    except OSError:
+        port_status = "in use (will fall back upward)"
+    finally:
+        s.close()
+    print(f"port {cfg.network.port}:    {port_status}")
+
+    # Provider connectivity (best-effort)
+    import asyncio
+
+    from .llm.builder import build_chain
+
+    async def _check() -> None:
+        try:
+            chain = build_chain(cfg.llm)
+            for h in await chain.health():
+                tag = "ok" if h.healthy else f"fail - {h.last_error}"
+                print(f"  {h.name:<10} {tag}")
+        except Exception as e:
+            print(f"  chain build failed: {e}")
+    asyncio.run(_check())
+
+    # Mods folder detection
+    sysname = platform.system()
+    candidates: list[Path] = []
+    if sysname == "Windows":
+        candidates.append(Path.home() / "Documents" / "Electronic Arts" / "The Sims 4" / "Mods")
+    elif sysname == "Darwin":
+        candidates.append(Path.home() / "Documents" / "Electronic Arts" / "The Sims 4" / "Mods")
+    else:
+        candidates.append(Path.home() / "Documents" / "Electronic Arts" / "The Sims 4" / "Mods")
+    found = False
+    for c in candidates:
+        if c.exists():
+            print(f"mods folder:  {c} (found)")
+            found = True
+            break
+    if not found:
+        print(f"mods folder:  not found at {candidates[0]} - install The Sims 4 first")
+
+    print("-" * 40)
+    print("done.")
     return 0
 
 
