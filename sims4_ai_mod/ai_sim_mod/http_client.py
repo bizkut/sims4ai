@@ -124,3 +124,7 @@ def post_tools_result(body):
 
 def post_autonomy(body):
     return _request("POST", "/v1/config/autonomy", body=body)
+
+
+def post_player_action(body):
+    return _request("POST", "/v1/events/player_action", body=body)

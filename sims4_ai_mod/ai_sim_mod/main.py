@@ -183,8 +183,28 @@ def cmd_help(_connection=None):
         "  ai.hey         - Sim greets you",
         "  ai.status      - Provider chain + Sim live data",
         "  ai.reset       - Clear session history",
+        "  ai.iacted      - Tell agent player just acted",
         "  ai.help        - Show this help",
         "=" * 40,
     ]
     for line in lines:
         show_cheat_output(line, _connection)
+
+
+@sims4.commands.Command("ai.iacted", command_type=sims4.commands.CommandType.Live)
+def cmd_iacted(_connection=None):
+    """Hint the agent that the player just acted (will be auto-fired in v1.5).
+
+    Known limitation (v1): Sims 4 doesn't expose a clean cross-mod interaction
+    event. Players can call `ai.iacted` manually after issuing an interaction
+    they don't want overridden. v1.5 will replace this with an interaction-system
+    subscriber.
+    """
+    sim_info = get_active_sim_info()
+    if sim_info is None:
+        return
+    body = {"scope": _scope(sim_info)}
+    try:
+        http_client.post_player_action(body)
+    except http_client.SimAIClientError as e:
+        _handle_client_error(e, _connection)
