@@ -24,6 +24,8 @@ def client(tmp_simai_home: Path, monkeypatch):
     app.state.llm_chain = fake_chain
     from simai_sidecar.memory.none import NoneMemoryProvider
     app.state.memory = NoneMemoryProvider()
+    from simai_sidecar.agent.pending import PendingRegistry
+    app.state.pending = PendingRegistry()
     return TestClient(app), token, fake_chain
 
 
@@ -112,6 +114,53 @@ def test_chat_persists_to_memory_and_recalls(client):
     assert r2.status_code == 200
     # The recalled memory should appear in the system prompt of the second call
     assert any("ladder" in s for s in captured_systems)
+
+
+def test_chat_returns_tool_calls_and_then_resumes(client):
+    c, token, fake_chain = client
+    from simai_sidecar.llm.base import TextReply, ToolCallReply
+
+    calls = {"n": 0}
+
+    async def _gen(system, messages, tools=None, max_tokens=512):
+        _ = system, messages, tools, max_tokens
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return ToolCallReply(
+                tool_calls=[{"id": "t1", "name": "get_needs", "args": {}}],
+                provider="anthropic",
+            )
+        return TextReply(text="*hides because hungry*", provider="anthropic")
+
+    fake_chain.generate.side_effect = _gen
+
+    r1 = c.post(
+        "/v1/chat",
+        json={
+            "request_id": "req-tool-1",
+            "scope": {"player_id": "p", "save_id": "s", "sim_id": "1"},
+            "player_message": "what do you need?",
+            "sim_context": {},
+        },
+        headers={"X-SimAI-Token": token},
+    )
+    assert r1.status_code == 200, r1.text
+    body = r1.json()
+    assert body["reply"] == ""
+    assert body["tool_calls"] and body["tool_calls"][0]["name"] == "get_needs"
+
+    r2 = c.post(
+        "/v1/tools/result",
+        json={
+            "request_id": "req-tool-1",
+            "results": {"t1": {"Hunger": 10}},
+        },
+        headers={"X-SimAI-Token": token},
+    )
+    assert r2.status_code == 200, r2.text
+    body2 = r2.json()
+    assert body2["reply"] == "*hides because hungry*"
+    assert body2["request_id"] == "req-tool-1"
 
 
 def test_reset_clears_memory_for_scope(client):

@@ -65,6 +65,11 @@ class ResetRequest(BaseModel):
     scope: str = "session"
 
 
+class ToolsResultRequest(BaseModel):
+    request_id: str
+    results: dict[str, Any]
+
+
 def _format_sim_context(ctx: dict[str, Any]) -> str:
     if not ctx:
         return ""
@@ -82,6 +87,8 @@ def build_app() -> FastAPI:
     app.state.llm_chain = build_chain(cfg.llm)
     from .memory.builder import build_memory_provider
     app.state.memory = build_memory_provider(cfg.memory)
+    from .agent.pending import PendingRegistry
+    app.state.pending = PendingRegistry()
 
     @app.exception_handler(SimAIError)
     async def _simai_error_handler(_request: Request, exc: SimAIError) -> JSONResponse:
@@ -102,12 +109,9 @@ def build_app() -> FastAPI:
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
     ) -> JSONResponse:
         _require_token(x_simai_token)
-        from .agent.graph import run_graph
+        from .agent.graph import run_until_pause
         from .agent.state import AgentState
         from .agent.state import Scope as AgentScope
-
-        chain = app.state.llm_chain
-        memory = app.state.memory
 
         state = AgentState(
             request_id=body.request_id,
@@ -120,13 +124,48 @@ def build_app() -> FastAPI:
             sim_context=body.sim_context,
             player_message=body.player_message,
         )
-        result = await run_graph(state, chain=chain, memory=memory)
+        result = await run_until_pause(
+            state,
+            chain=app.state.llm_chain,
+            memory=app.state.memory,
+            pending=app.state.pending,
+            cfg=app.state.cfg,
+        )
 
-        text = result.final_reply or ""
         provider = result.provider_used or "unknown"
         return JSONResponse(
             content=ChatResponse(
-                request_id=body.request_id, reply=text, provider=provider
+                request_id=body.request_id,
+                reply=result.final_reply or "",
+                provider=provider,
+                tool_calls=[tc.model_dump() for tc in result.pending_tool_calls],
+            ).model_dump(),
+            headers={"X-SimAI-Provider": provider},
+        )
+
+    @app.post("/v1/tools/result")
+    async def tools_result(
+        body: ToolsResultRequest,
+        x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+    ) -> JSONResponse:
+        _require_token(x_simai_token)
+        from .agent.graph import resume_graph
+
+        result = await resume_graph(
+            body.request_id,
+            body.results,
+            chain=app.state.llm_chain,
+            memory=app.state.memory,
+            pending=app.state.pending,
+            cfg=app.state.cfg,
+        )
+        provider = result.provider_used or "unknown"
+        return JSONResponse(
+            content=ChatResponse(
+                request_id=body.request_id,
+                reply=result.final_reply or "",
+                provider=provider,
+                tool_calls=[tc.model_dump() for tc in result.pending_tool_calls],
             ).model_dump(),
             headers={"X-SimAI-Provider": provider},
         )
