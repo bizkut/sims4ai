@@ -30,18 +30,26 @@ async def test_recall_fills_recalled():
 
 @pytest.mark.asyncio
 async def test_plan_node_no_tools_routes_to_model():
+    from simai_sidecar.config import AgentConfig, SidecarConfig
+
+    chain = AsyncMock()
+    chain.generate = AsyncMock(return_value=TextReply(text="*ok*", provider="ollama"))
     state = _state()
-    out = await plan_node(state, deps={})
-    # plan returns the same state in v1 (no tool decisions yet)
+    cfg = SidecarConfig(agent=AgentConfig(autonomy="suggest"))
+    out = await plan_node(state, deps={"chain": chain, "cfg": cfg})
+    # plan returns final_reply (no tools) — semantics changed in Phase 6
     assert out.pending_tool_calls == []
 
 
 @pytest.mark.asyncio
 async def test_model_node_calls_chain_and_sets_final_reply():
+    from simai_sidecar.config import AgentConfig, SidecarConfig
+
     chain = AsyncMock()
     chain.generate = AsyncMock(return_value=TextReply(text="*waves*", provider="ollama"))
     state = _state()
-    out = await model_node(state, deps={"chain": chain})
+    cfg = SidecarConfig(agent=AgentConfig(autonomy="suggest"))
+    out = await model_node(state, deps={"chain": chain, "cfg": cfg})
     assert out.final_reply == "*waves*"
     assert out.provider_used == "ollama"
     chain.generate.assert_awaited_once()

@@ -1,7 +1,8 @@
-"""Build and run the LangGraph state machine.
+"""LangGraph state machine with tool round-trip.
 
-Phase 5 builds the linear graph: recall → plan → model → consolidate → END.
-Phase 6 introduces a `tools` node and a conditional edge from `plan`.
+Topology (Phase 6):
+    recall ──► plan ──┬──► tools ──► (HTTP 200 to caller; resume later)
+                      └──► consolidate ──► END
 """
 from __future__ import annotations
 
@@ -11,7 +12,8 @@ from langgraph.graph import END, StateGraph
 
 from ..llm.base import LLMProvider
 from ..memory.base import MemoryProvider
-from .nodes import consolidate_node, model_node, plan_node, recall_node
+from .nodes import consolidate_node, plan_node, recall_node, tools_node
+from .pending import PendingRegistry
 from .state import AgentState
 
 
@@ -21,51 +23,69 @@ def _wrap(node, deps: dict[str, Any]):
     return _runner
 
 
-def build_graph():
-    g = StateGraph(AgentState)
-    # Nodes accept deps via a closure when run; here we register placeholders so the
-    # graph topology compiles. run_graph() rebuilds with real deps each invocation.
-    async def _noop(state: AgentState) -> AgentState:
-        return state
-    g.add_node("recall", _noop)
-    g.add_node("plan", _noop)
-    g.add_node("model", _noop)
-    g.add_node("consolidate", _noop)
+def _route_after_plan(state: AgentState) -> str:
+    return "tools" if state.pending_tool_calls else "consolidate"
 
-    g.set_entry_point("recall")
-    g.add_edge("recall", "plan")
-    g.add_edge("plan", "model")
-    g.add_edge("model", "consolidate")
+
+def _build(deps: dict[str, Any], *, entry: str):
+    g = StateGraph(AgentState)
+    g.add_node("recall", _wrap(recall_node, deps))
+    g.add_node("plan", _wrap(plan_node, deps))
+    g.add_node("tools", _wrap(tools_node, deps))
+    g.add_node("consolidate", _wrap(consolidate_node, deps))
+    g.set_entry_point(entry)
+    if entry == "recall":
+        g.add_edge("recall", "plan")
+    g.add_conditional_edges("plan", _route_after_plan, {"tools": "tools", "consolidate": "consolidate"})
+    g.add_edge("tools", END)
     g.add_edge("consolidate", END)
     return g.compile()
 
 
-async def run_graph(
+async def run_until_pause(
     state: AgentState,
     *,
     chain: LLMProvider | Any,
     memory: MemoryProvider,
+    pending: PendingRegistry,
+    cfg: Any | None = None,
 ) -> AgentState:
-    """Execute the graph for a single request.
-
-    We rebuild a fresh StateGraph per call so node closures can capture deps.
-    LangGraph compile-time is cheap; this keeps node functions pure.
-    """
-    deps = {"chain": chain, "memory": memory}
-
-    g = StateGraph(AgentState)
-    g.add_node("recall", _wrap(recall_node, deps))
-    g.add_node("plan", _wrap(plan_node, deps))
-    g.add_node("model", _wrap(model_node, deps))
-    g.add_node("consolidate", _wrap(consolidate_node, deps))
-    g.set_entry_point("recall")
-    g.add_edge("recall", "plan")
-    g.add_edge("plan", "model")
-    g.add_edge("model", "consolidate")
-    g.add_edge("consolidate", END)
-
-    compiled = g.compile()
+    """Run the graph from `recall` until either consolidate completes or `tools` parks."""
+    if cfg is None:
+        from ..config import AgentConfig, SidecarConfig
+        cfg = SidecarConfig(agent=AgentConfig(autonomy=state.autonomy))
+    deps = {"chain": chain, "memory": memory, "pending": pending, "cfg": cfg}
+    compiled = _build(deps, entry="recall")
     result = await compiled.ainvoke(state)
-    if isinstance(result, AgentState):
-        return result
-    return AgentState.model_validate(result)
+    return result if isinstance(result, AgentState) else AgentState.model_validate(result)
+
+
+async def resume_graph(
+    request_id: str,
+    results: dict[str, Any],
+    *,
+    chain: LLMProvider | Any,
+    memory: MemoryProvider,
+    pending: PendingRegistry,
+    cfg: Any | None = None,
+) -> AgentState:
+    """Resume a parked state with tool results. Loops back through `plan`."""
+    state = pending.resume(request_id, results)
+    if cfg is None:
+        from ..config import AgentConfig, SidecarConfig
+        cfg = SidecarConfig(agent=AgentConfig(autonomy=state.autonomy))
+    deps = {"chain": chain, "memory": memory, "pending": pending, "cfg": cfg}
+    compiled = _build(deps, entry="plan")
+    result = await compiled.ainvoke(state)
+    return result if isinstance(result, AgentState) else AgentState.model_validate(result)
+
+
+# Phase-5 compatibility: `run_graph` still works (no tools).
+async def run_graph(state, *, chain, memory):
+    pending = PendingRegistry()
+    return await run_until_pause(state, chain=chain, memory=memory, pending=pending)
+
+
+def build_graph():
+    # Returned for the smoke test in Phase 5; real callers use run_until_pause.
+    return _build({"chain": None, "memory": None, "pending": PendingRegistry(), "cfg": None}, entry="recall")
