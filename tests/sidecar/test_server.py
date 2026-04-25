@@ -8,8 +8,9 @@ from simai_sidecar.server import build_app
 
 
 @pytest.fixture
-def client(tmp_simai_home: Path):
+def client(tmp_simai_home: Path, monkeypatch):
     assert tmp_simai_home.exists()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     token = generate_token()
     app = build_app()
     return TestClient(app), token
