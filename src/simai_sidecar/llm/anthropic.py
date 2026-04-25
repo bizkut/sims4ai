@@ -4,12 +4,13 @@ from __future__ import annotations
 import os
 import re
 import time
+from typing import Any
 
 import anthropic
 from anthropic import APIError, APIStatusError
 
 from ..errors import ProviderError
-from .base import AssistantMessage, Message, ProviderHealth, TextReply, ToolSchema
+from .base import AssistantMessage, Message, ProviderHealth, TextReply, ToolCallReply, ToolSchema
 
 _ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)\}")
 
@@ -50,19 +51,21 @@ class AnthropicProvider:
         max_tokens: int = 512,
         timeout_s: float | None = None,
     ) -> AssistantMessage:
-        _ = tools, timeout_s  # tool-use & per-call timeout overrides land in Phase 6
-        api_messages = [
-            {"role": m.role, "content": m.content}
-            for m in messages
-            if m.role in ("user", "assistant")
-        ]
+        _ = timeout_s
+        api_messages = [{"role": m.role, "content": m.content} for m in messages if m.role in ("user", "assistant")]
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "system": system,
+            "messages": api_messages,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            kwargs["tools"] = [
+                {"name": t.name, "description": t.description, "input_schema": t.parameters}
+                for t in tools
+            ]
         try:
-            resp = await self._client.messages.create(
-                model=self.model,
-                system=system,
-                messages=api_messages,
-                max_tokens=max_tokens,
-            )
+            resp = await self._client.messages.create(**kwargs)
         except APIStatusError as e:
             raise ProviderError(
                 f"anthropic {e.response.status_code}: {e}",
@@ -72,9 +75,19 @@ class AnthropicProvider:
             raise ProviderError(f"anthropic api error: {e}", code="PROVIDER_UNAVAILABLE") from e
 
         text = ""
+        tool_calls: list[dict[str, Any]] = []
         for block in resp.content or []:
-            if getattr(block, "type", None) == "text":
+            btype = getattr(block, "type", None)
+            if btype == "text":
                 text += block.text
+            elif btype == "tool_use":
+                tool_calls.append({
+                    "id": block.id,
+                    "name": block.name,
+                    "args": dict(block.input or {}),
+                })
+        if tool_calls:
+            return ToolCallReply(tool_calls=tool_calls, provider=self.name)
         return TextReply(text=text, provider=self.name)
 
     async def health(self) -> ProviderHealth:
