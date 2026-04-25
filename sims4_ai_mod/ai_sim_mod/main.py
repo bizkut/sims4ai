@@ -1,137 +1,180 @@
-"""
-main.py — SimAI Entry Point
+# Python 3.7. Cheat-console commands for SimAI.
+# All LLM logic lives in the host-side sidecar; this module only:
+#   - reads live Sim context
+#   - POSTs to the sidecar
+#   - renders replies in-game
 
-Registers cheat console commands so you can talk to your Sim.
-This file is loaded automatically when The Sims 4 starts.
-
-Commands:
-    ai.chat <message>    — Send a message to your active Sim
-    ai.hey               — Quick test to see if the mod is working
-    ai.reset             — Clear conversation history
-    ai.status            — Show the Sim's current context data
-"""
+import threading
+import uuid
 
 import sims4.commands
-import services
 
-from . import config
-from .sim_context import get_active_sim_info, build_context_string
-from .llm_client import send_message_async, clear_history
-from .chat_ui import show_sim_message, show_system_message, show_cheat_output
+from . import http_client
+from . import sim_context as _sim_context
+from .chat_ui import show_cheat_output, show_sim_message
 
 
-@sims4.commands.Command('ai.chat', command_type=sims4.commands.CommandType.Live)
+def build_context_dict(sim_info):
+    return _sim_context.build_context_dict(sim_info)
+
+
+def get_active_sim_info():
+    return _sim_context.get_active_sim_info()
+
+
+def _derive_player_id():
+    # Stable-enough per OS user; real impl can use a Sims 4 client uid later.
+    import getpass
+    try:
+        return "player-%s" % getpass.getuser()
+    except Exception:
+        return "player-unknown"
+
+
+def _derive_save_id():
+    try:
+        import services
+        zone = services.current_zone()
+        return "save-%s" % str(zone.id) if zone else "save-unknown"
+    except Exception:
+        return "save-unknown"
+
+
+def _scope(sim_info):
+    return {
+        "player_id": _derive_player_id(),
+        "save_id": _derive_save_id(),
+        "sim_id": str(getattr(sim_info, "sim_id", "0")),
+    }
+
+
+def _async(fn, *args, **kwargs):
+    t = threading.Thread(target=fn, args=args, kwargs=kwargs)
+    t.daemon = True
+    t.start()
+
+
+def _handle_client_error(err, _connection):
+    show_cheat_output("[SimAI] %s" % err, _connection)
+    if getattr(err, "hint", None):
+        show_cheat_output("[SimAI] hint: %s" % err.hint, _connection)
+
+
+@sims4.commands.Command("ai.chat", command_type=sims4.commands.CommandType.Live)
 def cmd_chat(*args, _connection=None):
-    """
-    Main chat command. Usage: ai.chat Hey how are you doing?
-    Everything after 'ai.chat ' is sent as the player's message.
-    """
-    # Join all args into the message
-    message = ' '.join(args)
-
-    if not message.strip():
+    message = " ".join(args).strip()
+    if not message:
         show_cheat_output("[SimAI] Usage: ai.chat <your message>", _connection)
-        show_cheat_output("[SimAI] Example: ai.chat Hey, how's it going?", _connection)
         return
 
-    if config.API_KEY == "PASTE_YOUR_API_KEY_HERE":
-        show_cheat_output(
-            "[SimAI] ERROR: You need to set your API key in config.py first!",
-            _connection,
-        )
-        return
-
-    # Get the active Sim
     sim_info = get_active_sim_info()
     if sim_info is None:
-        show_cheat_output("[SimAI] No active Sim found. Select a Sim first!", _connection)
+        show_cheat_output("[SimAI] No active Sim found.", _connection)
         return
 
-    sim_name = f"{sim_info.first_name} {sim_info.last_name}"
-    show_cheat_output(f"[SimAI] You → {sim_name}: {message}", _connection)
-    show_cheat_output(f"[SimAI] {sim_name} is thinking...", _connection)
+    sim_name = "%s %s" % (sim_info.first_name, sim_info.last_name)
+    show_cheat_output("[SimAI] You -> %s: %s" % (sim_name, message), _connection)
+    show_cheat_output("[SimAI] %s is thinking..." % sim_name, _connection)
 
-    # Build the full system prompt with live game context
-    context_string = build_context_string(sim_info)
-    system_prompt = config.BASE_PERSONALITY + context_string
+    body = {
+        "request_id": str(uuid.uuid4()),
+        "scope": _scope(sim_info),
+        "player_message": message,
+        "sim_context": build_context_dict(sim_info),
+    }
 
-    # Callback that fires when the API responds
-    def on_response(response_text):
-        show_cheat_output(f"[SimAI] {sim_name}: {response_text}", _connection)
-        show_sim_message(sim_info, response_text)
+    def _worker():
+        try:
+            resp = http_client.post_chat(body)
+        except http_client.SimAIClientError as e:
+            _handle_client_error(e, _connection)
+            return
+        reply = resp.get("reply", "*confused Simlish noises*")
+        show_cheat_output("[SimAI] %s: %s" % (sim_name, reply), _connection)
+        show_sim_message(sim_info, reply)
 
-    # Fire off the API call in a background thread
-    send_message_async(system_prompt, message, on_response)
+    _async(_worker)
 
 
-@sims4.commands.Command('ai.hey', command_type=sims4.commands.CommandType.Live)
+@sims4.commands.Command("ai.hey", command_type=sims4.commands.CommandType.Live)
 def cmd_hey(_connection=None):
-    """Quick test — the Sim greets the player unprompted."""
-    if config.API_KEY == "PASTE_YOUR_API_KEY_HERE":
-        show_cheat_output(
-            "[SimAI] Set your API key in config.py first!",
-            _connection,
-        )
-        return
-
     sim_info = get_active_sim_info()
     if sim_info is None:
         show_cheat_output("[SimAI] No active Sim found.", _connection)
         return
 
-    sim_name = f"{sim_info.first_name} {sim_info.last_name}"
-    show_cheat_output(f"[SimAI] Poking {sim_name}...", _connection)
+    sim_name = "%s %s" % (sim_info.first_name, sim_info.last_name)
+    show_cheat_output("[SimAI] Poking %s..." % sim_name, _connection)
 
-    context_string = build_context_string(sim_info)
-    system_prompt = config.BASE_PERSONALITY + context_string
+    body = {
+        "request_id": str(uuid.uuid4()),
+        "scope": _scope(sim_info),
+        "player_message": None,
+        "sim_context": build_context_dict(sim_info),
+    }
 
-    greeting_prompt = (
-        "The player just opened the chat with you for the first time. "
-        "Greet them! React to whatever you're currently doing in the game "
-        "and acknowledge that they're watching you play out your simulated life. "
-        "Be natural and in-character."
-    )
+    def _worker():
+        try:
+            resp = http_client.post_hey(body)
+        except http_client.SimAIClientError as e:
+            _handle_client_error(e, _connection)
+            return
+        reply = resp.get("reply", "*waves silently*")
+        show_cheat_output("[SimAI] %s: %s" % (sim_name, reply), _connection)
+        show_sim_message(sim_info, reply)
 
-    def on_response(response_text):
-        show_cheat_output(f"[SimAI] {sim_name}: {response_text}", _connection)
-        show_sim_message(sim_info, response_text)
-
-    send_message_async(system_prompt, greeting_prompt, on_response)
+    _async(_worker)
 
 
-@sims4.commands.Command('ai.status', command_type=sims4.commands.CommandType.Live)
+@sims4.commands.Command("ai.status", command_type=sims4.commands.CommandType.Live)
 def cmd_status(_connection=None):
-    """Show the Sim's current context (what the AI sees)."""
     sim_info = get_active_sim_info()
-    if sim_info is None:
-        show_cheat_output("[SimAI] No active Sim found.", _connection)
+    show_cheat_output("=" * 50, _connection)
+    show_cheat_output("[SimAI] Sidecar status", _connection)
+    show_cheat_output("=" * 50, _connection)
+    try:
+        st = http_client.get_status()
+    except http_client.SimAIClientError as e:
+        _handle_client_error(e, _connection)
         return
-
-    context = build_context_string(sim_info)
+    for entry in st.get("chain", []):
+        flag = "ok" if entry.get("healthy") else ("FAIL: %s" % entry.get("last_error"))
+        show_cheat_output("  %s: %s" % (entry.get("name"), flag), _connection)
+    show_cheat_output("  autonomy: %s" % st.get("autonomy"), _connection)
+    show_cheat_output("  memory:   %s" % st.get("memory_provider"), _connection)
+    if sim_info is not None:
+        ctx = build_context_dict(sim_info)
+        show_cheat_output("-" * 50, _connection)
+        show_cheat_output("[SimAI] Active Sim: %s" % ctx.get("sim_name"), _connection)
+        show_cheat_output("        mood: %s" % ctx.get("mood", {}).get("name"), _connection)
+        show_cheat_output("        needs: %s" % ctx.get("needs"), _connection)
     show_cheat_output("=" * 50, _connection)
-    show_cheat_output("[SimAI] Current Sim Context:", _connection)
-    show_cheat_output("=" * 50, _connection)
-    for line in context.split('\n'):
-        show_cheat_output(line, _connection)
-    show_cheat_output("=" * 50, _connection)
 
 
-@sims4.commands.Command('ai.reset', command_type=sims4.commands.CommandType.Live)
+@sims4.commands.Command("ai.reset", command_type=sims4.commands.CommandType.Live)
 def cmd_reset(_connection=None):
-    """Clear the conversation history."""
-    clear_history()
-    show_cheat_output("[SimAI] Conversation history cleared! Fresh start.", _connection)
+    sim_info = get_active_sim_info()
+    sim_id = str(getattr(sim_info, "sim_id", "0")) if sim_info else "0"
+    body = {"sim_id": sim_id, "save_id": _derive_save_id(), "scope": "session"}
+    try:
+        http_client.post_reset(body)
+        show_cheat_output("[SimAI] Conversation history cleared.", _connection)
+    except http_client.SimAIClientError as e:
+        _handle_client_error(e, _connection)
 
 
-@sims4.commands.Command('ai.help', command_type=sims4.commands.CommandType.Live)
+@sims4.commands.Command("ai.help", command_type=sims4.commands.CommandType.Live)
 def cmd_help(_connection=None):
-    """Show available commands."""
-    show_cheat_output("=" * 40, _connection)
-    show_cheat_output("  SimAI — Talk to your Sims!", _connection)
-    show_cheat_output("=" * 40, _connection)
-    show_cheat_output("  ai.chat <msg>  — Chat with active Sim", _connection)
-    show_cheat_output("  ai.hey         — Sim greets you", _connection)
-    show_cheat_output("  ai.status      — Show Sim's live data", _connection)
-    show_cheat_output("  ai.reset       — Clear chat history", _connection)
-    show_cheat_output("  ai.help        — Show this help", _connection)
-    show_cheat_output("=" * 40, _connection)
+    lines = [
+        "=" * 40,
+        "  SimAI cheat commands",
+        "=" * 40,
+        "  ai.chat <msg>  - Chat with active Sim",
+        "  ai.hey         - Sim greets you",
+        "  ai.status      - Provider chain + Sim live data",
+        "  ai.reset       - Clear session history",
+        "  ai.help        - Show this help",
+        "=" * 40,
+    ]
+    for line in lines:
+        show_cheat_output(line, _connection)
