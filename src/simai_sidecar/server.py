@@ -45,6 +45,10 @@ class Scope(BaseModel):
     sim_id: str
 
 
+class PlayerActionEvent(BaseModel):
+    scope: Scope
+
+
 class ChatRequest(BaseModel):
     request_id: str
     scope: Scope
@@ -79,6 +83,10 @@ def _format_sim_context(ctx: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _rate_cap_for_level(level: str) -> int:
+    return {"off": 0, "observe": 0, "suggest": 0, "semi": 6, "full": 12}.get(level, 0)
+
+
 def build_app() -> FastAPI:
     app = FastAPI(title="SimAI sidecar", version=__version__)
     started_at = time.monotonic()
@@ -89,6 +97,18 @@ def build_app() -> FastAPI:
     app.state.memory = build_memory_provider(cfg.memory)
     from .agent.pending import PendingRegistry
     app.state.pending = PendingRegistry()
+
+    from .config import get_simai_home
+    from .observability.audit import AuditLogger
+    from .tools.player_lock import PlayerActionLock
+    from .tools.rate_limit import RateLimiter
+
+    app.state.rate_limiter = RateLimiter(rate_per_min=12)  # default for full; semi=6 enforced below
+    app.state.player_lock = PlayerActionLock(window_s=10.0)
+    app.state.audit = AuditLogger(
+        path=get_simai_home() / "audit.jsonl",
+        enabled=cfg.logging.audit_tools,
+    )
 
     @app.exception_handler(SimAIError)
     async def _simai_error_handler(_request: Request, exc: SimAIError) -> JSONResponse:
@@ -143,6 +163,17 @@ def build_app() -> FastAPI:
             headers={"X-SimAI-Provider": provider},
         )
 
+    @app.post("/v1/events/player_action")
+    async def player_action(
+        body: PlayerActionEvent,
+        x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+    ) -> dict:
+        _require_token(x_simai_token)
+        app.state.player_lock.record_player_action(
+            (body.scope.player_id, body.scope.save_id, body.scope.sim_id)
+        )
+        return {"ok": True}
+
     @app.post("/v1/tools/result")
     async def tools_result(
         body: ToolsResultRequest,
@@ -150,14 +181,73 @@ def build_app() -> FastAPI:
     ) -> JSONResponse:
         _require_token(x_simai_token)
         from .agent.graph import resume_graph
+        from .tools.registry import is_tool_allowed
 
+        pending = app.state.pending
+        if not pending.is_pending(body.request_id):
+            return _error_response(
+                SimAIError("no pending state for request_id", code="UNKNOWN_REQUEST_ID"),
+                status=404,
+                request_id=body.request_id,
+            )
+
+        # Peek at the parked state without removing it (for gating decisions)
+        parked = pending._by_id[body.request_id]
+        scope_key = parked.scope.as_key()
+        cfg = app.state.cfg
+
+        # --- Gate every tool result ---
+        for tc in parked.pending_tool_calls:
+            tool_name = tc.name
+
+            # Defense in depth: blocked / never tools
+            if not is_tool_allowed(tool_name, cfg.agent.autonomy, cfg.agent.blocked_tools):
+                return _error_response(
+                    SimAIError(f"tool '{tool_name}' is blocked at autonomy={cfg.agent.autonomy}",
+                               code="TOOL_BLOCKED"),
+                    status=403,
+                    request_id=body.request_id,
+                )
+
+            # Player-priority lock: refuse cancel_current and queue_interaction during lock window
+            if tool_name in ("cancel_current", "queue_interaction") and app.state.player_lock.is_locked(scope_key):
+                return _error_response(
+                    SimAIError(f"tool '{tool_name}' rejected - player just acted",
+                               code="PLAYER_PRIORITY_LOCK"),
+                    status=423,
+                    request_id=body.request_id,
+                )
+
+            # Rate limit
+            cap = _rate_cap_for_level(cfg.agent.autonomy)
+            if cap and tool_name in ("queue_interaction", "move_to", "say_to", "cancel_current"):
+                rl = app.state.rate_limiter
+                rl.rate_per_min = cap
+                if not rl.allow(scope_key):
+                    return _error_response(
+                        SimAIError(f"tool rate limit exceeded ({cap}/min)", code="RATE_LIMITED"),
+                        status=429,
+                        request_id=body.request_id,
+                    )
+
+            # Audit
+            app.state.audit.log(
+                request_id=body.request_id,
+                scope=scope_key,
+                autonomy=cfg.agent.autonomy,
+                tool=tool_name,
+                args=tc.args,
+                result=body.results.get(tc.id),
+            )
+
+        # All gates passed - resume the graph
         result = await resume_graph(
             body.request_id,
             body.results,
             chain=app.state.llm_chain,
             memory=app.state.memory,
-            pending=app.state.pending,
-            cfg=app.state.cfg,
+            pending=pending,
+            cfg=cfg,
         )
         provider = result.provider_used or "unknown"
         return JSONResponse(
