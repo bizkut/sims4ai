@@ -6,9 +6,8 @@ the Sim's AI-generated messages as popup notifications.
 """
 
 import services
-import sims4.localization
-from ui.ui_dialog_notification import UiDialogNotification
 from sims4.localization import LocalizationHelperTuning
+from ui.ui_dialog_notification import UiDialogNotification
 
 
 def _create_localized_string(text):

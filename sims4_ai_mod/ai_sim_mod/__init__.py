@@ -14,4 +14,4 @@ Usage:
 """
 
 # Import main to register all cheat commands on load
-from . import main
+from . import main as main
