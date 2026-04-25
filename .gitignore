@@ -17,3 +17,6 @@ wheels/
 # SimAI specific
 .simai/
 *.ts4script
+
+.env
+.env.*
