@@ -173,6 +173,21 @@ def cmd_reset(_connection=None):
         _handle_client_error(e, _connection)
 
 
+@sims4.commands.Command("ai.forget", command_type=sims4.commands.CommandType.Live)
+def cmd_forget(scope="sim", _connection=None):
+    if scope not in ("session", "sim", "save", "all"):
+        show_cheat_output("[SimAI] usage: ai.forget [session|sim|save|all]", _connection)
+        return
+    sim_info = get_active_sim_info()
+    sim_id = str(getattr(sim_info, "sim_id", "0")) if sim_info else "0"
+    body = {"sim_id": sim_id, "save_id": _derive_save_id(), "scope": scope}
+    try:
+        http_client.post_reset(body)
+        show_cheat_output("[SimAI] memory cleared (scope=%s)." % scope, _connection)
+    except http_client.SimAIClientError as e:
+        _handle_client_error(e, _connection)
+
+
 @sims4.commands.Command("ai.autonomy", command_type=sims4.commands.CommandType.Live)
 def cmd_autonomy(level=None, _connection=None):
     if level is None or level not in ("off", "observe", "suggest", "semi", "full"):
@@ -191,12 +206,14 @@ def cmd_help(_connection=None):
         "=" * 40,
         "  SimAI cheat commands",
         "=" * 40,
-        "  ai.chat <msg>  - Chat with active Sim",
-        "  ai.hey         - Sim greets you",
-        "  ai.status      - Provider chain + Sim live data",
-        "  ai.reset       - Clear session history",
-        "  ai.iacted      - Tell agent player just acted",
-        "  ai.help        - Show this help",
+        "  ai.chat <msg>          - Chat with active Sim",
+        "  ai.hey                 - Sim greets you",
+        "  ai.status              - Provider chain + Sim live data",
+        "  ai.reset               - Clear session history",
+        "  ai.forget [scope]      - Clear long-term memory (sim|save|all)",
+        "  ai.autonomy <level>    - off|observe|suggest|semi|full",
+        "  ai.iacted              - Hint that you just acted (priority lock)",
+        "  ai.help                - Show this help",
         "=" * 40,
     ]
     for line in lines:
