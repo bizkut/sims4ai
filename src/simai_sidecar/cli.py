@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import logging
+import signal
 import sys
 from pathlib import Path
 
@@ -43,6 +45,17 @@ def cmd_init(argv: list[str]) -> int:
     return 0
 
 
+def _remove_port_file() -> None:
+    """Best-effort cleanup of ~/.simai/port on sidecar shutdown."""
+    path = get_simai_home() / "port"
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        # Don't fail shutdown over a stale file we can't remove.
+        pass
+
+
 def cmd_run(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="simai-sidecar run")
     parser.parse_args(argv)
@@ -53,6 +66,19 @@ def cmd_run(argv: list[str]) -> int:
     # Resolve port (preferred, fall back upward)
     port = find_available_port(cfg.network.port, max_tries=11, host=cfg.network.host)
     write_port(port)
+
+    atexit.register(_remove_port_file)
+    # SIGTERM is the polite kill signal (e.g. from systemd, docker stop).
+    # SIGINT (Ctrl+C) raises KeyboardInterrupt → uvicorn shuts down cleanly →
+    # atexit fires. SIGTERM doesn't, so handle it explicitly.
+    def _on_sigterm(_signum, _frame):
+        _remove_port_file()
+        raise SystemExit(0)
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except (ValueError, AttributeError):
+        # Some platforms / threading contexts can't set signal handlers.
+        pass
 
     if cfg.network.host != "127.0.0.1" and not cfg.network.allow_remote:
         log.warning(

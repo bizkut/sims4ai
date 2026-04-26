@@ -29,3 +29,19 @@ def test_cmd_init_force_regenerates_token(tmp_simai_home: Path):
     cmd_init(["--force"])
     second = (tmp_simai_home / "token").read_text()
     assert first != second
+
+
+def test_remove_port_file_helper(tmp_simai_home: Path):
+    from simai_sidecar.cli import _remove_port_file
+    p = tmp_simai_home / "port"
+    p.write_text("8765")
+    assert p.exists()
+    _remove_port_file()
+    assert not p.exists()
+
+
+def test_remove_port_file_helper_tolerates_missing(tmp_simai_home: Path):
+    assert tmp_simai_home.exists()
+    from simai_sidecar.cli import _remove_port_file
+    # Should not raise even when the file doesn't exist
+    _remove_port_file()
