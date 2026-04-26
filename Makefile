@@ -15,11 +15,24 @@ MOD_NAME      ?= SimAI
 MOD_BUILD_DIR ?= sims4_ai_mod
 MOD_FILE      := $(MOD_BUILD_DIR)/$(MOD_NAME).ts4script
 
-# Where The Sims 4 reads mods from. Auto-detect on WSL2 (OneDrive-redirected
-# Documents is the common case on modern Windows); override on the CLI for any
-# other layout: `make install-mod MODS_DIR=/path/to/Mods`.
+# Where The Sims 4 reads mods from. Auto-detect by walking common Windows
+# layouts under WSL2; override on the CLI when needed:
+#   make install-mod MODS_DIR=/path/to/Mods
+#
+# Lookup order (first hit wins):
+#   1. C:\Users\<u>\Sims4Local\Mods                 — Steam launch option
+#                                                     -userdatapath (recommended,
+#                                                     avoids OneDrive-induced
+#                                                     script-mod loading bugs).
+#   2. C:\Users\<u>\OneDrive\Documents\...\Mods     — OneDrive-redirected
+#                                                     Documents (default for
+#                                                     modern Windows).
+#   3. C:\Users\<u>\Documents\...\Mods              — non-redirected Documents.
 WSL_USER     := $(shell ls -t /mnt/c/Users 2>/dev/null | grep -Ev '^(Default|Default User|Public|All Users|WsiAccount|desktop\.ini)$$' | head -1)
-MODS_DIR     ?= /mnt/c/Users/$(WSL_USER)/OneDrive/Documents/Electronic Arts/The Sims 4/Mods
+_S4_LOCAL    := /mnt/c/Users/$(WSL_USER)/Sims4Local/Mods
+_S4_ONEDRIVE := /mnt/c/Users/$(WSL_USER)/OneDrive/Documents/Electronic Arts/The Sims 4/Mods
+_S4_DOCS     := /mnt/c/Users/$(WSL_USER)/Documents/Electronic Arts/The Sims 4/Mods
+MODS_DIR     ?= $(or $(wildcard $(_S4_LOCAL)),$(wildcard $(_S4_ONEDRIVE)),$(wildcard $(_S4_DOCS)),$(_S4_ONEDRIVE))
 
 # Use --env-file when ENV_FILE exists so ${ANTHROPIC_API_KEY} resolves.
 ENV_FLAG     := $(if $(wildcard $(ENV_FILE)),--env-file $(ENV_FILE),)
