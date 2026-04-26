@@ -9,7 +9,7 @@ import uuid
 
 import sims4.commands
 
-from . import http_client, interaction_subscriber, tool_executor
+from . import http_client, interaction_subscriber, player_id, tool_executor
 from . import sim_context as _sim_context
 from .chat_ui import show_cheat_output, show_sim_message
 
@@ -23,12 +23,7 @@ def get_active_sim_info():
 
 
 def _derive_player_id():
-    # Stable-enough per OS user; real impl can use a Sims 4 client uid later.
-    import getpass
-    try:
-        return "player-%s" % getpass.getuser()
-    except Exception:
-        return "player-unknown"
+    return player_id.get_player_id()
 
 
 def _derive_save_id():
