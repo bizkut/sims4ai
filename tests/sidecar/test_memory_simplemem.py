@@ -66,6 +66,32 @@ async def test_isolated_per_scope_via_factory():
     assert all("alpha" not in m.text for m in b)
 
 
+@pytest.mark.asyncio
+async def test_retention_days_drops_scope_when_all_writes_aged_out(monkeypatch):
+    import time as _time
+    fake = _FakeSimpleMem()
+    factory_calls = {"n": 0}
+
+    def _factory(_scope):
+        factory_calls["n"] += 1
+        # Always return the SAME fake instance so we can spot the rebuild
+        return fake
+
+    p = SimpleMemProvider(client_factory=_factory, retention_days=1)
+
+    # First add at t=0
+    monkeypatch.setattr(_time, "time", lambda: 0.0)
+    await p.add(("p", "s", "1"), [Turn(role="user", content="old")])
+    assert factory_calls["n"] == 1
+
+    # Now jump forward 2 days, add another turn
+    # Pruning runs *before* writing the new turn, sees only old timestamps,
+    # and drops the in-memory client. The new write triggers a fresh factory call.
+    monkeypatch.setattr(_time, "time", lambda: 2 * 86400.0)
+    await p.add(("p", "s", "1"), [Turn(role="user", content="new")])
+    assert factory_calls["n"] == 2   # the prune dropped the handle, factory rebuilt
+
+
 @pytest.mark.skipif(
     importlib.util.find_spec("simplemem") is None,
     reason="simplemem extra not installed",

@@ -17,7 +17,10 @@ def build_memory_provider(cfg: MemoryConfig) -> MemoryProvider:
     if cfg.provider == "simplemem":
         try:
             from .simplemem import SimpleMemProvider
-            return SimpleMemProvider(storage_dir=Path(cfg.providers.simplemem.storage_dir).expanduser())
+            return SimpleMemProvider(
+                storage_dir=Path(cfg.providers.simplemem.storage_dir).expanduser(),
+                retention_days=cfg.providers.simplemem.retention_days,
+            )
         except Exception as e:
             log.warning("simplemem unavailable (%s); falling back to NoneMemoryProvider", e)
             return NoneMemoryProvider()

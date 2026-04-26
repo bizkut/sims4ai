@@ -42,6 +42,7 @@ class SimpleMemProvider:
         self,
         storage_dir: Path | str | None = None,
         client_factory: Callable[[MemKey], Any] | None = None,
+        retention_days: int = 0,
     ) -> None:
         if client_factory is None:
             if storage_dir is None:
@@ -50,6 +51,8 @@ class SimpleMemProvider:
         else:
             self._factory = client_factory
         self._clients: dict[MemKey, Any] = {}
+        self._retention_days = retention_days
+        self._added_ts: dict[MemKey, list[int]] = {}
 
     def _get(self, scope: MemKey) -> Any:
         if scope not in self._clients:
@@ -58,8 +61,10 @@ class SimpleMemProvider:
 
     async def add(self, key: MemKey, turns: list[Turn], metadata: dict[str, Any] | None = None) -> None:
         _ = metadata
-        client = self._get(key)
         ts = int(time.time())
+        if self._retention_days > 0:
+            self._prune_expired(key, now=ts)
+        client = self._get(key)
         # Run the (possibly blocking) library calls off the event loop.
         def _do() -> None:
             for t in turns:
@@ -67,6 +72,23 @@ class SimpleMemProvider:
             if hasattr(client, "finalize"):
                 client.finalize()
         await asyncio.to_thread(_do)
+
+        # Record the new write's timestamp for future pruning
+        self._added_ts.setdefault(key, []).append(ts)
+
+    def _prune_expired(self, key: MemKey, now: int) -> None:
+        """Drop the in-memory client (forcing reconstruction) if all of its writes
+        are older than retention_days. SimpleMem v0.x doesn't expose a per-entry
+        delete API, so retention is enforced at the scope level: when every
+        timestamp for this scope predates the cutoff, the in-memory handle is
+        cleared and a fresh storage_dir takes over. Storage_dir cleanup is
+        intentionally manual (TRD §6.5)."""
+        cutoff = now - self._retention_days * 86400
+        timestamps = self._added_ts.get(key, [])
+        if timestamps and all(ts < cutoff for ts in timestamps):
+            # Every entry has aged out — reset the in-memory client + ledger.
+            self._clients.pop(key, None)
+            self._added_ts[key] = []
 
     async def search(self, key: MemKey, query: str, k: int = 5) -> list[Memory]:
         client = self._get(key)
