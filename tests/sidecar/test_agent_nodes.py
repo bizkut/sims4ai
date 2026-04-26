@@ -21,10 +21,12 @@ def _state(player_message: str | None = "hi") -> AgentState:
 
 @pytest.mark.asyncio
 async def test_recall_fills_recalled():
+    from simai_sidecar.config import MemoryConfig, SidecarConfig
     mem = NoneMemoryProvider()
     await mem.add(("p", "s", "1"), [Turn(role="user", content="alpha")])
     state = _state()
-    out = await recall_node(state, deps={"memory": mem})
+    cfg = SidecarConfig(memory=MemoryConfig(share_household=False))
+    out = await recall_node(state, deps={"memory": mem, "cfg": cfg})
     assert any("alpha" in m.text for m in out.recalled)
 
 
@@ -57,19 +59,23 @@ async def test_model_node_calls_chain_and_sets_final_reply():
 
 @pytest.mark.asyncio
 async def test_consolidate_writes_to_memory():
+    from simai_sidecar.config import MemoryConfig, SidecarConfig
     mem = NoneMemoryProvider()
     state = _state()
     state = state.model_copy(update={"final_reply": "*waves*"})
-    await consolidate_node(state, deps={"memory": mem})
+    cfg = SidecarConfig(memory=MemoryConfig(share_household=False))
+    await consolidate_node(state, deps={"memory": mem, "cfg": cfg})
     found = await mem.search(("p", "s", "1"), "waves")
     assert any("waves" in m.text for m in found)
 
 
 @pytest.mark.asyncio
 async def test_recall_uses_greeting_query_when_player_message_missing():
+    from simai_sidecar.config import MemoryConfig, SidecarConfig
     mem = NoneMemoryProvider()
     await mem.add(("p", "s", "1"), [Turn(role="user", content="alpha")])
     state = _state(player_message=None)
-    out = await recall_node(state, deps={"memory": mem})
+    cfg = SidecarConfig(memory=MemoryConfig(share_household=False))
+    out = await recall_node(state, deps={"memory": mem, "cfg": cfg})
     # We don't assert specific contents — just that the node tolerates None and runs
     assert isinstance(out.recalled, list)

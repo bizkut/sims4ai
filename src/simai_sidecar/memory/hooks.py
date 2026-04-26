@@ -7,18 +7,42 @@ from .base import MemKey, Memory, MemoryProvider, Turn
 
 log = logging.getLogger(__name__)
 
+HOUSEHOLD_SIM_ID = "__household__"
+
 
 async def recall(
     provider: MemoryProvider,
     scope: MemKey,
     query: str,
     k: int = 5,
+    share_household: bool = False,
 ) -> list[Memory]:
+    private_memories: list[Memory] = []
     try:
-        return await provider.search(scope, query=query, k=k)
+        private_memories = await provider.search(scope, query=query, k=k)
     except Exception as e:
-        log.warning("memory recall failed: %s", e)
-        return []
+        log.warning("memory recall (private) failed: %s", e)
+
+    if not share_household:
+        return private_memories[:k]
+
+    player_id, save_id, _sim_id = scope
+    household_scope = (player_id, save_id, HOUSEHOLD_SIM_ID)
+    household_memories: list[Memory] = []
+    try:
+        household_memories = await provider.search(household_scope, query=query, k=k)
+    except Exception as e:
+        log.warning("memory recall (household) failed: %s", e)
+
+    # Merge, dedupe by text, sort by score descending, top-k
+    seen: set[str] = set()
+    merged: list[Memory] = []
+    for m in (*private_memories, *household_memories):
+        if m.text not in seen:
+            seen.add(m.text)
+            merged.append(m)
+    merged.sort(key=lambda m: m.score, reverse=True)
+    return merged[:k]
 
 
 async def consolidate(
@@ -26,6 +50,7 @@ async def consolidate(
     scope: MemKey,
     player_msg: str | None,
     assistant_reply: str,
+    share_household: bool = False,
 ) -> None:
     turns: list[Turn] = []
     if player_msg:
@@ -37,7 +62,15 @@ async def consolidate(
     try:
         await provider.add(scope, turns)
     except Exception as e:
-        log.warning("memory consolidate failed: %s", e)
+        log.warning("memory consolidate (private) failed: %s", e)
+
+    if share_household:
+        player_id, save_id, _ = scope
+        household_scope = (player_id, save_id, HOUSEHOLD_SIM_ID)
+        try:
+            await provider.add(household_scope, turns)
+        except Exception as e:
+            log.warning("memory consolidate (household) failed: %s", e)
 
 
 def format_memories_for_prompt(memories: list[Memory]) -> str:

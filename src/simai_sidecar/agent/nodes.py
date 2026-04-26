@@ -17,8 +17,15 @@ log = logging.getLogger(__name__)
 
 async def recall_node(state: AgentState, deps: dict[str, Any]) -> AgentState:
     memory: MemoryProvider = deps["memory"]
+    cfg: SidecarConfig = deps["cfg"]
     query = state.player_message or "greet the player"
-    mems = await recall(memory, state.scope.as_key(), query=query, k=5)
+    mems = await recall(
+        memory,
+        state.scope.as_key(),
+        query=query,
+        k=5,
+        share_household=cfg.memory.share_household,
+    )
     return state.model_copy(update={"recalled": mems})
 
 
@@ -78,11 +85,13 @@ async def tools_node(state: AgentState, deps: dict[str, Any]) -> AgentState:
 
 async def consolidate_node(state: AgentState, deps: dict[str, Any]) -> AgentState:
     memory: MemoryProvider = deps["memory"]
+    cfg: SidecarConfig = deps["cfg"]
     if state.final_reply:
         await consolidate(
             memory,
             state.scope.as_key(),
             player_msg=state.player_message,
             assistant_reply=state.final_reply,
+            share_household=cfg.memory.share_household,
         )
     return state
