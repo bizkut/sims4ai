@@ -19,20 +19,30 @@ MOD_FILE      := $(MOD_BUILD_DIR)/$(MOD_NAME).ts4script
 # layouts under WSL2; override on the CLI when needed:
 #   make install-mod MODS_DIR=/path/to/Mods
 #
-# Lookup order (first hit wins):
-#   1. C:\Users\<u>\Sims4Local\Mods                 — Steam launch option
-#                                                     -userdatapath (recommended,
-#                                                     avoids OneDrive-induced
-#                                                     script-mod loading bugs).
-#   2. C:\Users\<u>\OneDrive\Documents\...\Mods     — OneDrive-redirected
-#                                                     Documents (default for
-#                                                     modern Windows).
-#   3. C:\Users\<u>\Documents\...\Mods              — non-redirected Documents.
+# Lookup order (first hit wins). Sims 4's script-mod loader does NOT work when
+# the Mods folder lives under OneDrive's Files-On-Demand (every file becomes a
+# reparse-point placeholder, even when "Always keep on this device" is set).
+# So local Documents wins over OneDrive.
+#   1. C:\Users\<u>\Documents\...\Mods              — local non-redirected
+#                                                     Documents (recommended;
+#                                                     disable OneDrive backup
+#                                                     of Documents).
+#   2. C:\Users\<u>\Sims4Local\Mods                 — Steam -userdatapath
+#                                                     (legacy fallback; ignored
+#                                                     by Sims 4 1.123+).
+#   3. C:\Users\<u>\OneDrive\Documents\...\Mods     — OneDrive-redirected
+#                                                     Documents (last resort —
+#                                                     mods may not load).
 WSL_USER     := $(shell ls -t /mnt/c/Users 2>/dev/null | grep -Ev '^(Default|Default User|Public|All Users|WsiAccount|desktop\.ini)$$' | head -1)
-_S4_LOCAL    := /mnt/c/Users/$(WSL_USER)/Sims4Local/Mods
-_S4_ONEDRIVE := /mnt/c/Users/$(WSL_USER)/OneDrive/Documents/Electronic Arts/The Sims 4/Mods
-_S4_DOCS     := /mnt/c/Users/$(WSL_USER)/Documents/Electronic Arts/The Sims 4/Mods
-MODS_DIR     ?= $(or $(wildcard $(_S4_LOCAL)),$(wildcard $(_S4_ONEDRIVE)),$(wildcard $(_S4_DOCS)),$(_S4_ONEDRIVE))
+# Path contains spaces ("Electronic Arts", "The Sims 4") so $(wildcard) won't
+# work — it splits on whitespace. Use a shell `test -d` cascade instead.
+MODS_DIR     ?= $(shell \
+  for p in \
+    "/mnt/c/Users/$(WSL_USER)/Documents/Electronic Arts/The Sims 4/Mods" \
+    "/mnt/c/Users/$(WSL_USER)/Sims4Local/Mods" \
+    "/mnt/c/Users/$(WSL_USER)/OneDrive/Documents/Electronic Arts/The Sims 4/Mods"; \
+  do [ -d "$$p" ] && echo "$$p" && break; done; \
+  true)
 
 # Use --env-file when ENV_FILE exists so ${ANTHROPIC_API_KEY} resolves.
 ENV_FLAG     := $(if $(wildcard $(ENV_FILE)),--env-file $(ENV_FILE),)

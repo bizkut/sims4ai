@@ -27,11 +27,24 @@ simai-sidecar run       # leave running while you play
 
 # in a separate terminal, build and install the mod
 cd sims4_ai_mod
-python build.py         # produces SimAI.ts4script
+python build.py         # produces SimAI.ts4script (Python 3.7 .pyc — required)
 # copy SimAI.ts4script to:
 #   Windows:  Documents\Electronic Arts\The Sims 4\Mods\
 #   macOS:    ~/Documents/Electronic Arts/The Sims 4/Mods/
 ```
+
+> **Build prerequisite:** Sims 4 ships its own Python 3.7 interpreter and (since
+> patch 1.108) only loads pre-compiled `.pyc` files. `build.py` invokes Python
+> 3.7 to produce loadable bytecode, so you need it installed once. Grab the
+> [Windows installer for 3.7.17](https://www.python.org/downloads/release/python-3717/),
+> tick **"Add Python 3.7 to PATH"**, and `build.py` will auto-detect it.
+
+> **OneDrive caveat:** if your Documents folder is OneDrive-redirected (default
+> on modern Windows), Sims 4's script-mod loader silently rejects `.ts4script`
+> files there because OneDrive wraps everything in reparse-point placeholders.
+> Either disable OneDrive backup of Documents (OneDrive Settings → Sync and
+> backup → Manage backup → toggle Documents off), or use a Mods folder outside
+> OneDrive's purview.
 
 In Sims 4 → Game Options → Other → enable **Custom Content and Mods** ✅ + **Script Mods Allowed** ✅. Restart the game. Open the cheat console (Ctrl+Shift+C) and type `ai.help`.
 
