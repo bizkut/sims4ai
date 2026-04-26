@@ -52,3 +52,44 @@ def test_protected_endpoint_rejects_wrong_token(client):
         headers={"X-SimAI-Token": "not-the-real-token"},
     )
     assert r.status_code == 401
+
+
+def test_old_client_gets_426(client):
+    c, token = client
+    r = c.post(
+        "/v1/reset",
+        json={"sim_id": "1", "save_id": "s", "scope": "session"},
+        headers={
+            "X-SimAI-Token": token,
+            "X-SimAI-Client": "ts4script/0.9",   # below minimum 1.0
+        },
+    )
+    assert r.status_code == 426
+    assert r.json()["error"]["code"] == "CLIENT_TOO_OLD"
+
+
+def test_current_client_accepted(client):
+    c, token = client
+    r = c.post(
+        "/v1/reset",
+        json={"sim_id": "1", "save_id": "s", "scope": "session"},
+        headers={
+            "X-SimAI-Token": token,
+            "X-SimAI-Client": "ts4script/1.0",
+        },
+    )
+    # /v1/reset stub at this layer is wired by Phase 4 - should be 200
+    assert r.status_code in (200, 501)
+
+
+def test_unknown_client_passes_through(client):
+    c, token = client
+    r = c.post(
+        "/v1/reset",
+        json={"sim_id": "1", "save_id": "s", "scope": "session"},
+        headers={
+            "X-SimAI-Token": token,
+            "X-SimAI-Client": "discordbot/0.1",   # unknown name; allow
+        },
+    )
+    assert r.status_code in (200, 501)

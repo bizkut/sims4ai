@@ -40,6 +40,36 @@ def _require_token(x_simai_token: str | None) -> None:
         raise AuthError("missing or invalid X-SimAI-Token", hint="run `simai-sidecar init` to regenerate")
 
 
+_CLIENT_RE = re.compile(r"^(?P<name>[A-Za-z0-9_]+)/(?P<major>\d+)(?:\.(?P<minor>\d+))?")
+
+# Minimum supported client versions, keyed by client name.
+# Bump these only when we make a breaking wire-protocol change.
+_MIN_CLIENT_VERSIONS = {
+    "ts4script": (1, 0),
+}
+
+
+def _check_client_version(x_simai_client: str | None) -> None:
+    """Raise SimAIError(code=CLIENT_TOO_OLD) on a known-old client; pass-through unknown clients."""
+    if not x_simai_client:
+        return
+    m = _CLIENT_RE.match(x_simai_client.strip())
+    if not m:
+        return  # malformed - let it through; auth still gates
+    name = m.group("name")
+    minimum = _MIN_CLIENT_VERSIONS.get(name)
+    if minimum is None:
+        return  # unknown client; allow
+    major = int(m.group("major"))
+    minor = int(m.group("minor") or "0")
+    if (major, minor) < minimum:
+        raise SimAIError(
+            f"client {x_simai_client} is older than minimum {name}/{minimum[0]}.{minimum[1]}",
+            code="CLIENT_TOO_OLD",
+            hint="rebuild SimAI.ts4script from the current sims4_ai_mod/ source",
+        )
+
+
 class Scope(BaseModel):
     player_id: str
     save_id: str
@@ -149,6 +179,8 @@ def build_app() -> FastAPI:
     @app.exception_handler(SimAIError)
     async def _simai_error_handler(_request: Request, exc: SimAIError) -> JSONResponse:
         status = 401 if isinstance(exc, AuthError) else 500
+        if exc.code == "CLIENT_TOO_OLD":
+            status = 426
         return _error_response(exc, status=status)
 
     @app.get("/v1/health")
@@ -163,7 +195,9 @@ def build_app() -> FastAPI:
     async def chat(
         body: ChatRequest,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+        x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
     ) -> JSONResponse:
+        _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         from .agent.graph import run_until_pause
         from .agent.state import AgentState
@@ -204,7 +238,9 @@ def build_app() -> FastAPI:
     async def player_action(
         body: PlayerActionEvent,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+        x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
     ) -> dict:
+        _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         app.state.player_lock.record_player_action(
             (body.scope.player_id, body.scope.save_id, body.scope.sim_id)
@@ -215,7 +251,9 @@ def build_app() -> FastAPI:
     async def tools_result(
         body: ToolsResultRequest,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+        x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
     ) -> JSONResponse:
+        _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         from .agent.graph import resume_graph
         from .tools.registry import is_tool_allowed
@@ -299,7 +337,11 @@ def build_app() -> FastAPI:
         )
 
     @app.get("/v1/status")
-    async def status(x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token")) -> dict:
+    async def status(
+        x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+        x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
+    ) -> dict:
+        _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         chain = app.state.llm_chain
         healths = await chain.health()
@@ -313,7 +355,9 @@ def build_app() -> FastAPI:
     async def reset(
         body: ResetRequest,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+        x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
     ) -> dict:
+        _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         # In v1 the player_id is sourced from .ts4script; treat it as opaque here.
         # The reset request only carries (sim_id, save_id, scope).
@@ -327,7 +371,9 @@ def build_app() -> FastAPI:
     async def set_autonomy(
         body: AutonomyRequest,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+        x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
     ) -> dict:
+        _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         cfg = app.state.cfg
         cfg.agent.autonomy = body.level
