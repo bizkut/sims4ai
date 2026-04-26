@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
 
 import httpx
 
 from ..errors import ProviderError
-from .base import AssistantMessage, Message, ProviderHealth, TextReply, ToolSchema
+from .base import (
+    AssistantMessage,
+    Message,
+    ProviderHealth,
+    StreamEvent,
+    TextReply,
+    ToolSchema,
+)
 
 
 class OllamaProvider:
@@ -49,6 +57,24 @@ class OllamaProvider:
         data = r.json()
         text = (data.get("message") or {}).get("content", "")
         return TextReply(text=text, provider=self.name)
+
+    def stream_generate(
+        self,
+        system: str,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        max_tokens: int = 512,
+        timeout_s: float | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        from .base import fallback_stream_from_generate
+        return fallback_stream_from_generate(
+            self,
+            system,
+            messages,
+            tools=tools,
+            max_tokens=max_tokens,
+            timeout_s=timeout_s if timeout_s is not None else self.timeout_s,
+        )
 
     async def health(self) -> ProviderHealth:
         start = time.monotonic()

@@ -3,10 +3,18 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from ..errors import ChainExhaustedError, ProviderError
-from .base import AssistantMessage, LLMProvider, Message, ProviderHealth, ToolSchema
+from .base import (
+    AssistantMessage,
+    LLMProvider,
+    Message,
+    ProviderHealth,
+    StreamEvent,
+    ToolSchema,
+)
 
 log = logging.getLogger(__name__)
 
@@ -131,3 +139,79 @@ class ProviderChain:
 
     async def health(self) -> list[ProviderHealth]:
         return [await p.health() for p in self._providers]
+
+    async def stream_generate(
+        self,
+        system: str,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        max_tokens: int = 512,
+    ) -> AsyncIterator[StreamEvent]:
+        """Walk the chain (same selection logic as `generate`), then stream the winner.
+
+        Capability/breaker/paid-fallback gating is identical to generate(). Failover
+        across providers is *not* incremental — if the first picked provider errors
+        mid-stream, the stream ends with an error event rather than retrying. This
+        keeps streaming semantics simple at the cost of slightly worse failover UX.
+        """
+        had_local_failure = False
+        attempted: list[str] = []
+
+        for provider in self._providers:
+            if self._is_open(provider.name):
+                continue
+            if tools and not provider.supports_tools:
+                continue
+            if (
+                self._confirm_paid_fallback
+                and had_local_failure
+                and getattr(provider, "is_paid", False)
+            ):
+                raise ChainExhaustedError(
+                    "local provider failed; refusing paid fallback (confirm_paid_fallback=true)",
+                    code="CONFIRM_PAID_FALLBACK",
+                    hint="set [llm] confirm_paid_fallback = false in sidecar.toml to enable fallback",
+                )
+
+            attempted.append(provider.name)
+            try:
+                stream = provider.stream_generate(
+                    system, messages, tools=tools, max_tokens=max_tokens,
+                )
+                first = None
+                try:
+                    first = await stream.__anext__()
+                except StopAsyncIteration:
+                    self._record_success(provider.name)
+                    return
+                except ProviderError as e:
+                    if e.code == "PROVIDER_BAD_REQUEST":
+                        raise
+                    self._record_failure(provider.name)
+                    if not getattr(provider, "is_paid", False):
+                        had_local_failure = True
+                    log.warning("provider=%s stream failed at start: %s", provider.name, e)
+                    continue
+                yield first
+                async for event in stream:
+                    yield event
+                self._record_success(provider.name)
+                return
+            except ProviderError as e:
+                if e.code == "PROVIDER_BAD_REQUEST":
+                    raise
+                self._record_failure(provider.name)
+                if not getattr(provider, "is_paid", False):
+                    had_local_failure = True
+                log.warning("provider=%s stream failed: %s", provider.name, e)
+                continue
+
+        if attempted:
+            raise ChainExhaustedError(
+                f"all providers failed during streaming: {[p.name for p in self._providers]}",
+                hint="run `simai-sidecar doctor` to diagnose",
+            )
+        raise ChainExhaustedError(
+            "no providers in chain were eligible (all cold or capability-mismatched)",
+            hint="check `simai-sidecar status` and provider config",
+        )

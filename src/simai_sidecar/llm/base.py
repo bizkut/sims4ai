@@ -1,6 +1,7 @@
 """LLMProvider interface, message types, capability declarations."""
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
@@ -39,6 +40,29 @@ class ProviderHealth(BaseModel):
     latency_ms: float | None = None
 
 
+class StreamStart(BaseModel):
+    type: Literal["start"] = "start"
+    provider: str
+
+
+class StreamDelta(BaseModel):
+    type: Literal["delta"] = "delta"
+    text: str
+
+
+class StreamToolCalls(BaseModel):
+    type: Literal["tool_calls"] = "tool_calls"
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class StreamEnd(BaseModel):
+    type: Literal["end"] = "end"
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+
+
+StreamEvent = StreamStart | StreamDelta | StreamToolCalls | StreamEnd
+
+
 @runtime_checkable
 class LLMProvider(Protocol):
     name: str
@@ -56,3 +80,33 @@ class LLMProvider(Protocol):
     ) -> AssistantMessage: ...
 
     async def health(self) -> ProviderHealth: ...
+
+    def stream_generate(
+        self,
+        system: str,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        max_tokens: int = 512,
+        timeout_s: float = 20.0,
+    ) -> AsyncIterator[StreamEvent]: ...
+
+
+async def fallback_stream_from_generate(
+    provider: LLMProvider,
+    system: str,
+    messages: list[Message],
+    tools: list[ToolSchema] | None = None,
+    max_tokens: int = 512,
+    timeout_s: float = 20.0,
+) -> AsyncIterator[StreamEvent]:
+    """For providers that don't support streaming: emit start → delta(full) → end as a single chunk."""
+    yield StreamStart(provider=provider.name)
+    reply = await provider.generate(
+        system, messages, tools=tools, max_tokens=max_tokens, timeout_s=timeout_s
+    )
+    if reply.kind == "text":
+        yield StreamDelta(text=reply.text)
+        yield StreamEnd(tool_calls=[])
+    else:
+        yield StreamToolCalls(tool_calls=reply.tool_calls)
+        yield StreamEnd(tool_calls=reply.tool_calls)

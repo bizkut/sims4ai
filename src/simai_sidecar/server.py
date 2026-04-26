@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, Header, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import __version__
@@ -153,6 +153,158 @@ def _rate_cap_for_level(level: str) -> int:
     return {"off": 0, "observe": 0, "suggest": 0, "semi": 6, "full": 12}.get(level, 0)
 
 
+async def _chat_blocking(body: ChatRequest, app: FastAPI) -> JSONResponse:
+    from .agent.graph import run_until_pause
+    from .agent.state import AgentState
+    from .agent.state import Scope as AgentScope
+
+    state = AgentState(
+        request_id=body.request_id,
+        scope=AgentScope(
+            player_id=body.scope.player_id,
+            save_id=body.scope.save_id,
+            sim_id=body.scope.sim_id,
+        ),
+        autonomy=app.state.cfg.agent.autonomy,
+        sim_context=body.sim_context,
+        player_message=body.player_message,
+    )
+    result = await run_until_pause(
+        state,
+        chain=app.state.llm_chain,
+        memory=app.state.memory,
+        pending=app.state.pending,
+        cfg=app.state.cfg,
+    )
+    provider = result.provider_used or "unknown"
+    chain_state = _chain_state_header(app.state.llm_chain)
+    return JSONResponse(
+        content=ChatResponse(
+            request_id=body.request_id,
+            reply=result.final_reply or "",
+            provider=provider,
+            tool_calls=[tc.model_dump() for tc in result.pending_tool_calls],
+        ).model_dump(),
+        headers={"X-SimAI-Provider": provider, "X-SimAI-Chain": chain_state},
+    )
+
+
+async def _chat_streaming(body: ChatRequest, app: FastAPI) -> StreamingResponse:
+    """SSE streaming variant of /v1/chat. Bypasses the LangGraph for speed:
+    skips the full graph and streams directly from the chain. Memory recall
+    runs synchronously before the stream begins; consolidation runs after.
+
+    Note: tool-use is supported but emitted as a single tool_calls event (no
+    incremental tool-arg streaming). The client still uses /v1/tools/result.
+    The streaming path parks state in the pending registry only when the
+    model emits tool_calls.
+    """
+    import json as _json
+
+    from .agent.prompts import build_system_prompt
+    from .agent.state import AgentState
+    from .agent.state import Scope as AgentScope
+    from .agent.state import ToolCall as _ToolCall
+    from .llm.base import (
+        Message,
+        StreamDelta,
+        StreamEnd,
+        StreamStart,
+        StreamToolCalls,
+    )
+    from .memory.hooks import consolidate as mem_consolidate
+    from .memory.hooks import recall as mem_recall
+    from .tools.registry import bound_tools
+
+    cfg = app.state.cfg
+    chain = app.state.llm_chain
+    memory = app.state.memory
+
+    scope = AgentScope(
+        player_id=body.scope.player_id,
+        save_id=body.scope.save_id,
+        sim_id=body.scope.sim_id,
+    )
+
+    async def _gen():
+        memories = await mem_recall(
+            memory,
+            scope.as_key(),
+            query=body.player_message or "greet the player",
+            k=5,
+            share_household=cfg.memory.share_household,
+        )
+        system = build_system_prompt(memories, body.sim_context)
+        msgs: list[Message] = []
+        if body.player_message:
+            msgs.append(Message(role="user", content=body.player_message))
+        else:
+            msgs.append(Message(role="user", content="(player just opened the chat — greet them)"))
+        tools = (
+            bound_tools(cfg.agent.autonomy, cfg.agent.blocked_tools)
+            if cfg.agent.autonomy != "off"
+            else None
+        )
+
+        text_acc = ""
+        provider_used = "unknown"
+        tool_calls: list[dict[str, Any]] = []
+
+        async for ev in chain.stream_generate(
+            system=system, messages=msgs, tools=tools,
+        ):
+            if isinstance(ev, StreamStart):
+                provider_used = ev.provider
+                payload = {"type": "start", "request_id": body.request_id, "provider": ev.provider}
+            elif isinstance(ev, StreamDelta):
+                text_acc += ev.text
+                payload = {"type": "delta", "text": ev.text}
+            elif isinstance(ev, StreamToolCalls):
+                tool_calls = list(ev.tool_calls)
+                payload = {"type": "tool_calls", "tool_calls": ev.tool_calls}
+            elif isinstance(ev, StreamEnd):
+                payload = {"type": "end", "tool_calls": ev.tool_calls}
+            else:
+                continue
+            yield f"data: {_json.dumps(payload)}\n\n".encode()
+
+        if tool_calls:
+            parked = AgentState(
+                request_id=body.request_id,
+                scope=scope,
+                autonomy=cfg.agent.autonomy,
+                sim_context=body.sim_context,
+                player_message=body.player_message,
+                recalled=memories,
+                pending_tool_calls=[
+                    _ToolCall(id=tc.get("id", ""), name=tc["name"], args=tc.get("args", {}))
+                    for tc in tool_calls
+                ],
+                provider_used=provider_used,
+            )
+            app.state.pending.park(parked)
+
+        if text_acc:
+            await mem_consolidate(
+                memory,
+                scope.as_key(),
+                player_msg=body.player_message,
+                assistant_reply=text_acc,
+                share_household=cfg.memory.share_household,
+            )
+
+    chain_state = _chain_state_header(chain)
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={
+            "X-SimAI-Chain": chain_state,
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 def build_app() -> FastAPI:
     app = FastAPI(title="SimAI sidecar", version=__version__)
     started_at = time.monotonic()
@@ -197,43 +349,15 @@ def build_app() -> FastAPI:
         body: ChatRequest,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
         x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
-    ) -> JSONResponse:
+        accept: str | None = Header(default=None, alias="Accept"),
+    ) -> Any:
         _check_client_version(x_simai_client)
         _require_token(x_simai_token)
-        from .agent.graph import run_until_pause
-        from .agent.state import AgentState
-        from .agent.state import Scope as AgentScope
 
-        state = AgentState(
-            request_id=body.request_id,
-            scope=AgentScope(
-                player_id=body.scope.player_id,
-                save_id=body.scope.save_id,
-                sim_id=body.scope.sim_id,
-            ),
-            autonomy=app.state.cfg.agent.autonomy,
-            sim_context=body.sim_context,
-            player_message=body.player_message,
-        )
-        result = await run_until_pause(
-            state,
-            chain=app.state.llm_chain,
-            memory=app.state.memory,
-            pending=app.state.pending,
-            cfg=app.state.cfg,
-        )
-
-        provider = result.provider_used or "unknown"
-        chain_state = _chain_state_header(app.state.llm_chain)
-        return JSONResponse(
-            content=ChatResponse(
-                request_id=body.request_id,
-                reply=result.final_reply or "",
-                provider=provider,
-                tool_calls=[tc.model_dump() for tc in result.pending_tool_calls],
-            ).model_dump(),
-            headers={"X-SimAI-Provider": provider, "X-SimAI-Chain": chain_state},
-        )
+        wants_stream = bool(accept and "text/event-stream" in accept)
+        if wants_stream:
+            return await _chat_streaming(body, app)
+        return await _chat_blocking(body, app)
 
     @app.post("/v1/events/player_action")
     async def player_action(

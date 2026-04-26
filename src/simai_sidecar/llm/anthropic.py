@@ -4,13 +4,26 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import anthropic
 from anthropic import APIError, APIStatusError
 
 from ..errors import ProviderError
-from .base import AssistantMessage, Message, ProviderHealth, TextReply, ToolCallReply, ToolSchema
+from .base import (
+    AssistantMessage,
+    Message,
+    ProviderHealth,
+    StreamDelta,
+    StreamEnd,
+    StreamEvent,
+    StreamStart,
+    StreamToolCalls,
+    TextReply,
+    ToolCallReply,
+    ToolSchema,
+)
 
 _ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)\}")
 
@@ -90,6 +103,67 @@ class AnthropicProvider:
         if tool_calls:
             return ToolCallReply(tool_calls=tool_calls, provider=self.name)
         return TextReply(text=text, provider=self.name)
+
+    async def stream_generate(
+        self,
+        system: str,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        max_tokens: int = 512,
+        timeout_s: float | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        _ = timeout_s
+        api_messages = [
+            {"role": m.role, "content": m.content}
+            for m in messages
+            if m.role in ("user", "assistant")
+        ]
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "system": system,
+            "messages": api_messages,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            kwargs["tools"] = [
+                {"name": t.name, "description": t.description, "input_schema": t.parameters}
+                for t in tools
+            ]
+        yield StreamStart(provider=self.name)
+
+        text_acc = ""
+        tool_calls_acc: list[dict[str, Any]] = []
+        try:
+            async with self._client.messages.stream(**kwargs) as stream:
+                async for event in stream:
+                    et = getattr(event, "type", "")
+                    if et == "content_block_delta":
+                        delta = getattr(event, "delta", None)
+                        delta_type = getattr(delta, "type", "")
+                        if delta_type == "text_delta":
+                            text = getattr(delta, "text", "")
+                            text_acc += text
+                            yield StreamDelta(text=text)
+                final = await stream.get_final_message()
+                for block in final.content or []:
+                    if getattr(block, "type", None) == "tool_use":
+                        tool_calls_acc.append({
+                            "id": block.id,
+                            "name": block.name,
+                            "args": dict(block.input or {}),
+                        })
+        except APIStatusError as e:
+            raise ProviderError(
+                f"anthropic {e.response.status_code}: {e}",
+                code="PROVIDER_UNAVAILABLE" if e.response.status_code >= 500 else "PROVIDER_BAD_REQUEST",
+            ) from e
+        except APIError as e:
+            raise ProviderError(f"anthropic api error: {e}", code="PROVIDER_UNAVAILABLE") from e
+
+        _ = text_acc
+        if tool_calls_acc:
+            yield StreamToolCalls(tool_calls=tool_calls_acc)
+        yield StreamEnd(tool_calls=tool_calls_acc)
 
     async def health(self) -> ProviderHealth:
         start = time.monotonic()
