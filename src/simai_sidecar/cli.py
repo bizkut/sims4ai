@@ -186,13 +186,54 @@ def cmd_doctor(argv: list[str]) -> int:
     return 0
 
 
+def cmd_logs(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="simai-sidecar logs")
+    parser.add_argument("--tools", action="store_true",
+                        help="show the audit log (~/.simai/audit.jsonl) instead of the runtime log")
+    parser.add_argument("-n", "--lines", type=int, default=200,
+                        help="number of trailing lines to print (default: 200)")
+    parser.add_argument("-f", "--follow", action="store_true",
+                        help="tail the file (like tail -f); Ctrl+C to stop")
+    args = parser.parse_args(argv)
+
+    home = get_simai_home()
+    path = (home / "audit.jsonl") if args.tools else (home / "sidecar.log")
+    if not path.exists():
+        kind = "audit log" if args.tools else "runtime log"
+        print(f"no {kind} yet at {path}")
+        return 0
+
+    # Print the last N lines
+    with path.open("r", encoding="utf-8") as f:
+        tail = f.readlines()[-args.lines:]
+        for line in tail:
+            print(line.rstrip("\n"))
+
+    if not args.follow:
+        return 0
+
+    # Follow mode: poll for new content
+    import time as _time
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            f.seek(0, 2)  # seek to end
+            while True:
+                line = f.readline()
+                if not line:
+                    _time.sleep(0.25)
+                    continue
+                print(line.rstrip("\n"), flush=True)
+    except KeyboardInterrupt:
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
     if not argv:
         argv = ["--help"]
 
     parser = argparse.ArgumentParser(prog="simai-sidecar")
-    parser.add_argument("subcommand", choices=["init", "run", "doctor"])
+    parser.add_argument("subcommand", choices=["init", "run", "doctor", "logs"])
     args, rest = parser.parse_known_args(argv)
 
     try:
@@ -202,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_run(rest)
         if args.subcommand == "doctor":
             return cmd_doctor(rest)
+        if args.subcommand == "logs":
+            return cmd_logs(rest)
     except SimAIError as e:
         print(f"error: {e}", file=sys.stderr)
         if e.hint:
