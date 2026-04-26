@@ -135,10 +135,12 @@ This is a quick sanity sweep — fix issues inline, then proceed.
 
 ### Known v1 limitations to flag at handoff
 
-- **Player-action lock is manual** (`ai.iacted`). Auto-firing on player interactions requires deeper Sims 4 hooks; punted to v1.5.
-- **Ollama tool-use disabled by default.** `OllamaProvider.supports_tools = False`. Capability negotiation against `/api/show` is a follow-up; for now, autonomy levels above `observe` only function with Anthropic in the chain.
-- **Memory cross-save isolation** uses string-equality on `(player_id, save_id, sim_id)`. The `player_id` derivation (`_derive_player_id` in `main.py`) is `getuser()`-based; multi-OS-account households on one machine see merged memory. Documented limitation.
-- **Pending registry is in-process.** A sidecar restart loses parked tool-call state. Acceptable for v1; LangGraph's checkpointer replaces it in v1.5.
+All four resolved in post-v1 commits — see [v1.5 cleanup plan](2026-04-26-v1-limitations-cleanup.md) for the last two.
+
+- ~~**Player-action lock is manual** (`ai.iacted`).~~ Resolved: auto-fires via `Sim.push_super_affordance` hook (commit 954839f).
+- ~~**Ollama tool-use disabled by default.**~~ Resolved: `OllamaProvider` probes `/api/show` for capabilities and unlocks tools when the model advertises them (commit 85726df).
+- ~~**Memory cross-save isolation** uses string-equality on `(player_id, save_id, sim_id)`.~~ Resolved: opaque UUID `player_id` persisted at `~/.simai/player_id`, with `SIMAI_PLAYER_ID` env-var override for cohabiting players sharing one OS account.
+- ~~**Pending registry is in-process.**~~ Resolved: `SqlitePendingRegistry` persists parked state across restarts (commit 6795728).
 
 ---
 
