@@ -13,6 +13,7 @@ class OllamaProvider:
     name = "ollama"
     supports_tools = False  # Conservatively false; capability negotiation in Phase 6
     supports_streaming = True
+    is_paid = False
 
     def __init__(self, model: str, base_url: str, timeout_s: float) -> None:
         self.model = model

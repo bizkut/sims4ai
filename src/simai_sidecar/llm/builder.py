@@ -23,4 +23,4 @@ def build_chain(cfg: LLMConfig) -> ProviderChain:
             providers.append(AnthropicProvider(model=a.model, api_key=a.api_key, timeout_s=a.timeout_s))
         else:
             log.warning("ignoring unknown provider in chain: %s", name)
-    return ProviderChain(providers)
+    return ProviderChain(providers, confirm_paid_fallback=cfg.confirm_paid_fallback)

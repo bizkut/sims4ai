@@ -123,3 +123,25 @@ async def test_state_snapshot_marks_cold_after_breaker_opens():
     snap = chain.state_snapshot()
     by_name = {e["name"]: e for e in snap}
     assert by_name["a"]["state"] == "cold"
+
+
+@pytest.mark.asyncio
+async def test_confirm_paid_fallback_refuses_after_local_failure():
+    local = _FakeProvider("ollama", behavior=lambda: ProviderError("down"))
+    paid = _FakeProvider("anthropic")
+    paid.is_paid = True
+    chain = ProviderChain([local, paid], confirm_paid_fallback=True)
+    with pytest.raises(ChainExhaustedError) as ei:
+        await chain.generate("sys", [Message(role="user", content="x")])
+    assert ei.value.code == "CONFIRM_PAID_FALLBACK"
+    assert paid.calls == 0   # never tried
+
+
+@pytest.mark.asyncio
+async def test_confirm_paid_fallback_off_falls_through():
+    local = _FakeProvider("ollama", behavior=lambda: ProviderError("down"))
+    paid = _FakeProvider("anthropic")
+    paid.is_paid = True
+    chain = ProviderChain([local, paid], confirm_paid_fallback=False)
+    reply = await chain.generate("sys", [Message(role="user", content="x")])
+    assert reply.provider == "anthropic"

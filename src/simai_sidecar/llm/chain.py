@@ -23,6 +23,7 @@ class ProviderChain:
         providers: list[LLMProvider],
         failures_to_open: int = 3,
         cooldown_s: float = 60.0,
+        confirm_paid_fallback: bool = False,
     ) -> None:
         if not providers:
             raise ValueError("ProviderChain requires at least one provider")
@@ -30,6 +31,7 @@ class ProviderChain:
         self._breakers: dict[str, _Breaker] = {p.name: _Breaker() for p in providers}
         self._failures_to_open = failures_to_open
         self._cooldown_s = cooldown_s
+        self._confirm_paid_fallback = confirm_paid_fallback
 
     def _is_open(self, name: str) -> bool:
         b = self._breakers[name]
@@ -77,6 +79,7 @@ class ProviderChain:
     ) -> AssistantMessage:
         last_err: Exception | None = None
         attempted: list[str] = []
+        had_local_failure = False
 
         for provider in self._providers:
             if self._is_open(provider.name):
@@ -85,6 +88,16 @@ class ProviderChain:
             if tools and not provider.supports_tools:
                 log.debug("skipping provider=%s (tool-use required)", provider.name)
                 continue
+            if (
+                self._confirm_paid_fallback
+                and had_local_failure
+                and getattr(provider, "is_paid", False)
+            ):
+                raise ChainExhaustedError(
+                    "local provider failed; refusing paid fallback (confirm_paid_fallback=true)",
+                    code="CONFIRM_PAID_FALLBACK",
+                    hint="set [llm] confirm_paid_fallback = false in sidecar.toml to enable fallback",
+                )
             attempted.append(provider.name)
             try:
                 start = time.monotonic()
@@ -100,6 +113,8 @@ class ProviderChain:
                 if e.code == "PROVIDER_BAD_REQUEST":
                     raise
                 self._record_failure(provider.name)
+                if not getattr(provider, "is_paid", False):
+                    had_local_failure = True
                 last_err = e
                 log.warning("provider=%s failed: %s", provider.name, e)
                 continue

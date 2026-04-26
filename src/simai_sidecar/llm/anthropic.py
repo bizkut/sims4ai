@@ -34,6 +34,7 @@ class AnthropicProvider:
     name = "anthropic"
     supports_tools = True
     supports_streaming = True
+    is_paid = True
 
     def __init__(self, model: str, api_key: str, timeout_s: float) -> None:
         self.model = model

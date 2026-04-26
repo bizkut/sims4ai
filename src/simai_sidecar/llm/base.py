@@ -44,6 +44,7 @@ class LLMProvider(Protocol):
     name: str
     supports_tools: bool
     supports_streaming: bool
+    is_paid: bool = False
 
     async def generate(
         self,
