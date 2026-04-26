@@ -9,7 +9,7 @@ import uuid
 
 import sims4.commands
 
-from . import http_client, tool_executor
+from . import http_client, interaction_subscriber, tool_executor
 from . import sim_context as _sim_context
 from .chat_ui import show_cheat_output, show_sim_message
 
@@ -52,6 +52,24 @@ def _async(fn, *args, **kwargs):
     t = threading.Thread(target=fn, args=args, kwargs=kwargs)
     t.daemon = True
     t.start()
+
+
+def _on_player_action(sim_info):
+    """Callback fired by interaction_subscriber on user-initiated affordances.
+    Fire-and-forget POST to /v1/events/player_action so the lock window engages."""
+    try:
+        body = {"scope": _scope(sim_info)}
+        # Run the POST in a thread so we never block the in-game caller.
+        _async(lambda: http_client.post_player_action(body))
+    except Exception:
+        pass
+
+
+# Best-effort install. Failures are silent — `ai.iacted` cheat is the fallback.
+try:
+    interaction_subscriber.install(_on_player_action)
+except Exception:
+    pass
 
 
 _FRIENDLY_ERRORS = {
