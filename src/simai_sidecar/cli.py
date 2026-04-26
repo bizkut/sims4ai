@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import atexit
 import logging
+import os
+import platform
 import signal
 import sys
 from pathlib import Path
@@ -15,6 +17,68 @@ from .net import find_available_port
 from .observability.logging import configure_logging
 
 log = logging.getLogger(__name__)
+
+
+_SIMS4_SUBPATH = Path("Documents") / "Electronic Arts" / "The Sims 4" / "Mods"
+_ONEDRIVE_SUBPATH = Path("OneDrive") / "Documents" / "Electronic Arts" / "The Sims 4" / "Mods"
+
+
+def _is_wsl() -> bool:
+    """True iff running under WSL (any version)."""
+    try:
+        rel = Path("/proc/sys/kernel/osrelease").read_text().lower()
+    except OSError:
+        return False
+    return "microsoft" in rel or "wsl" in rel
+
+
+def find_mods_folder(
+    *,
+    _wsl: bool | None = None,
+    _wsl_users_root: Path | None = None,
+) -> tuple[Path | None, list[Path]]:
+    """Locate the The Sims 4 Mods directory across native + WSL setups.
+
+    Resolution order:
+      1. $SIMAI_MODS_DIR (literal path; must exist to count as "found").
+      2. WSL: walk /mnt/c/Users/*/{Documents,OneDrive/Documents}/.../Mods.
+      3. Native: ~/Documents/.../Mods and ~/OneDrive/Documents/.../Mods.
+
+    Returns (found_path, candidates_inspected). When found_path is None the
+    caller can show the full candidate list to help the user diagnose.
+    """
+    candidates: list[Path] = []
+
+    env_override = os.environ.get("SIMAI_MODS_DIR")
+    if env_override:
+        p = Path(env_override).expanduser()
+        candidates.append(p)
+        # Env override is authoritative — do not fall back to auto-detection.
+        return (p if p.is_dir() else None), candidates
+
+    is_wsl = _is_wsl() if _wsl is None else _wsl
+    if is_wsl:
+        users_root = _wsl_users_root if _wsl_users_root is not None else Path("/mnt/c/Users")
+        if users_root.is_dir():
+            for user_dir in sorted(users_root.iterdir()):
+                if not user_dir.is_dir() or user_dir.name in {"Default", "Default User", "Public", "All Users", "WsiAccount"}:
+                    continue
+                # OneDrive-redirected first (more common on modern Windows)
+                for sub in (_ONEDRIVE_SUBPATH, _SIMS4_SUBPATH):
+                    cand = user_dir / sub
+                    candidates.append(cand)
+                    if cand.is_dir():
+                        return cand, candidates
+
+    # Native fallback (also runs after WSL search if nothing matched)
+    home = Path.home()
+    for sub in (_SIMS4_SUBPATH, _ONEDRIVE_SUBPATH):
+        cand = home / sub
+        candidates.append(cand)
+        if cand.is_dir():
+            return cand, candidates
+
+    return None, candidates
 
 
 def cmd_init(argv: list[str]) -> int:
@@ -164,22 +228,14 @@ def cmd_doctor(argv: list[str]) -> int:
     asyncio.run(_check())
 
     # Mods folder detection
-    sysname = platform.system()
-    candidates: list[Path] = []
-    if sysname == "Windows":
-        candidates.append(Path.home() / "Documents" / "Electronic Arts" / "The Sims 4" / "Mods")
-    elif sysname == "Darwin":
-        candidates.append(Path.home() / "Documents" / "Electronic Arts" / "The Sims 4" / "Mods")
+    found_path, candidates = find_mods_folder()
+    if found_path is not None:
+        print(f"mods folder:  {found_path} (found)")
     else:
-        candidates.append(Path.home() / "Documents" / "Electronic Arts" / "The Sims 4" / "Mods")
-    found = False
-    for c in candidates:
-        if c.exists():
-            print(f"mods folder:  {c} (found)")
-            found = True
-            break
-    if not found:
-        print(f"mods folder:  not found at {candidates[0]} - install The Sims 4 first")
+        print(f"mods folder:  not found - tried {len(candidates)} location(s):")
+        for c in candidates:
+            print(f"               - {c}")
+        print("               set SIMAI_MODS_DIR to override, or install The Sims 4")
 
     print("-" * 40)
     print("done.")
