@@ -40,6 +40,16 @@ class ProviderChain:
         self._failures_to_open = failures_to_open
         self._cooldown_s = cooldown_s
         self._confirm_paid_fallback = confirm_paid_fallback
+        self._primed: set[str] = set()
+
+    async def _prime(self, provider: LLMProvider) -> None:
+        if provider.name in self._primed:
+            return
+        self._primed.add(provider.name)
+        try:
+            await provider.probe_capabilities()
+        except Exception as e:  # probe failure is non-fatal
+            log.warning("probe_capabilities failed for %s: %s", provider.name, e)
 
     def _is_open(self, name: str) -> bool:
         b = self._breakers[name]
@@ -93,6 +103,7 @@ class ProviderChain:
             if self._is_open(provider.name):
                 log.debug("skipping cold provider=%s", provider.name)
                 continue
+            await self._prime(provider)
             if tools and not provider.supports_tools:
                 log.debug("skipping provider=%s (tool-use required)", provider.name)
                 continue
@@ -160,6 +171,7 @@ class ProviderChain:
         for provider in self._providers:
             if self._is_open(provider.name):
                 continue
+            await self._prime(provider)
             if tools and not provider.supports_tools:
                 continue
             if (

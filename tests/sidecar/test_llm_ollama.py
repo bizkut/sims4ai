@@ -43,3 +43,64 @@ async def test_ollama_health_failing(httpx_mock: HTTPXMock):
     h = await p.health()
     assert h.healthy is False
     assert h.last_error is not None
+
+
+@pytest.mark.asyncio
+async def test_ollama_probe_capabilities_tools(httpx_mock: HTTPXMock):
+    httpx_mock.add_response(
+        url="http://localhost:11434/api/show",
+        method="POST",
+        json={"capabilities": ["completion", "tools"]},
+    )
+    p = OllamaProvider(model="llama3.1:8b", base_url="http://localhost:11434", timeout_s=8.0)
+    assert p.supports_tools is False
+    await p.probe_capabilities()
+    assert p.supports_tools is True
+
+
+@pytest.mark.asyncio
+async def test_ollama_probe_capabilities_no_tools(httpx_mock: HTTPXMock):
+    httpx_mock.add_response(
+        url="http://localhost:11434/api/show",
+        method="POST",
+        json={"capabilities": ["completion"]},
+    )
+    p = OllamaProvider(model="llama3.1:8b", base_url="http://localhost:11434", timeout_s=8.0)
+    await p.probe_capabilities()
+    assert p.supports_tools is False
+
+
+@pytest.mark.asyncio
+async def test_ollama_probe_missing_capabilities_field(httpx_mock: HTTPXMock):
+    httpx_mock.add_response(
+        url="http://localhost:11434/api/show",
+        method="POST",
+        json={"modelfile": "FROM llama3.1:8b\n"},
+    )
+    p = OllamaProvider(model="llama3.1:8b", base_url="http://localhost:11434", timeout_s=8.0)
+    await p.probe_capabilities()
+    assert p.supports_tools is False
+
+
+@pytest.mark.asyncio
+async def test_ollama_probe_connection_error(httpx_mock: HTTPXMock):
+    import httpx
+    httpx_mock.add_exception(httpx.ConnectError("nope"))
+    p = OllamaProvider(model="llama3.1:8b", base_url="http://localhost:11434", timeout_s=1.0)
+    await p.probe_capabilities()
+    assert p.supports_tools is False
+
+
+@pytest.mark.asyncio
+async def test_ollama_probe_caches(httpx_mock: HTTPXMock):
+    httpx_mock.add_response(
+        url="http://localhost:11434/api/show",
+        method="POST",
+        json={"capabilities": ["tools"]},
+    )
+    p = OllamaProvider(model="llama3.1:8b", base_url="http://localhost:11434", timeout_s=8.0)
+    await p.probe_capabilities()
+    await p.probe_capabilities()
+    assert p.supports_tools is True
+    requests = httpx_mock.get_requests(url="http://localhost:11434/api/show")
+    assert len(requests) == 1

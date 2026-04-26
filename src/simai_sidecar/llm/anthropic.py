@@ -57,6 +57,9 @@ class AnthropicProvider:
             api_key=self.resolved_api_key, timeout=timeout_s
         )
 
+    async def probe_capabilities(self) -> None:
+        return None
+
     async def generate(
         self,
         system: str,

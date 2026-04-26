@@ -1,6 +1,7 @@
 """Ollama provider — talks to a local Ollama HTTP API."""
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import AsyncIterator
 
@@ -16,10 +17,13 @@ from .base import (
     ToolSchema,
 )
 
+log = logging.getLogger(__name__)
+
+_TOOL_CAPABILITY_NAMES = {"tools", "tool_use", "completion-tools"}
+
 
 class OllamaProvider:
     name = "ollama"
-    supports_tools = False  # Conservatively false; capability negotiation in Phase 6
     supports_streaming = True
     is_paid = False
 
@@ -27,6 +31,32 @@ class OllamaProvider:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.supports_tools: bool = False
+        self._probed: bool = False
+
+    async def probe_capabilities(self) -> None:
+        if self._probed:
+            return
+        self._probed = True
+        try:
+            async with httpx.AsyncClient(timeout=min(self.timeout_s, 3.0)) as client:
+                r = await client.post(f"{self.base_url}/api/show", json={"model": self.model})
+        except (httpx.RequestError, httpx.TimeoutException) as e:
+            log.warning("ollama capability probe failed (network): %s", e)
+            return
+        if r.status_code != 200:
+            log.info("ollama capability probe got HTTP %d", r.status_code)
+            return
+        try:
+            payload = r.json()
+        except ValueError:
+            log.info("ollama capability probe: non-JSON response")
+            return
+        caps = payload.get("capabilities") or []
+        cap_set = {str(c).lower() for c in caps}
+        if cap_set & _TOOL_CAPABILITY_NAMES:
+            self.supports_tools = True
+            log.info("ollama model %s advertises tool support", self.model)
 
     async def generate(
         self,

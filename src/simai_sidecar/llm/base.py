@@ -81,6 +81,8 @@ class LLMProvider(Protocol):
 
     async def health(self) -> ProviderHealth: ...
 
+    async def probe_capabilities(self) -> None: ...
+
     def stream_generate(
         self,
         system: str,

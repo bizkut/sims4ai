@@ -13,6 +13,8 @@ class _FakeProvider:
         self.supports_tools = supports_tools
         self._behavior = behavior or (lambda: TextReply(text=f"hi from {name}", provider=name))
         self.calls = 0
+        self.probe_count = 0
+        self.probe_sets_tools_to: bool | None = None
 
     async def generate(self, system, messages, tools=None, max_tokens=512, timeout_s=20.0):
         self.calls += 1
@@ -23,6 +25,11 @@ class _FakeProvider:
 
     async def health(self):
         return ProviderHealth(name=self.name, healthy=True)
+
+    async def probe_capabilities(self):
+        self.probe_count += 1
+        if self.probe_sets_tools_to is not None:
+            self.supports_tools = self.probe_sets_tools_to
 
 
 @pytest.mark.asyncio
@@ -145,3 +152,44 @@ async def test_confirm_paid_fallback_off_falls_through():
     chain = ProviderChain([local, paid], confirm_paid_fallback=False)
     reply = await chain.generate("sys", [Message(role="user", content="x")])
     assert reply.provider == "anthropic"
+
+
+@pytest.mark.asyncio
+async def test_chain_probes_each_visited_provider_at_most_once():
+    # `a` errors so the chain falls through to `b` (both get visited).
+    a = _FakeProvider("a", behavior=lambda: ProviderError("down", code="PROVIDER_UNAVAILABLE"))
+    b = _FakeProvider("b")
+    chain = ProviderChain([a, b])
+    await chain.generate("sys", [Message(role="user", content="x")])
+    await chain.generate("sys", [Message(role="user", content="x")])
+    assert a.probe_count == 1
+    assert b.probe_count == 1
+
+
+@pytest.mark.asyncio
+async def test_chain_picks_provider_after_probe_unlocks_tools():
+    # Ollama-fake starts with supports_tools=False but probe flips it to True.
+    ollama_like = _FakeProvider("ollama", supports_tools=False)
+    ollama_like.probe_sets_tools_to = True
+    anthropic_like = _FakeProvider("anthropic", supports_tools=True)
+    chain = ProviderChain([ollama_like, anthropic_like])
+    reply = await chain.generate(
+        "sys",
+        [Message(role="user", content="x")],
+        tools=[ToolSchema(name="t", description="", parameters={})],
+    )
+    assert reply.provider == "ollama"
+    assert anthropic_like.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_chain_probe_failure_does_not_break_chain():
+    """If probe_capabilities raises, the chain should still proceed (degrade to current attribute)."""
+    class _BrokenProbe(_FakeProvider):
+        async def probe_capabilities(self):
+            raise RuntimeError("boom")
+
+    a = _BrokenProbe("a", supports_tools=True)
+    chain = ProviderChain([a])
+    reply = await chain.generate("sys", [Message(role="user", content="x")])
+    assert reply.provider == "a"
