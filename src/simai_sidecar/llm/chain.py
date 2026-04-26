@@ -54,6 +54,20 @@ class ProviderChain:
         b.failures = 0
         b.opened_at = None
 
+    def state_snapshot(self) -> list[dict[str, str | int]]:
+        """Return current per-provider breaker state for header reporting."""
+        out: list[dict[str, str | int]] = []
+        for p in self._providers:
+            b = self._breakers[p.name]
+            if b.opened_at is not None:
+                state = "cold"
+            elif b.failures > 0:
+                state = f"degraded({b.failures})"
+            else:
+                state = "ok"
+            out.append({"name": p.name, "state": state, "failures": b.failures})
+        return out
+
     async def generate(
         self,
         system: str,

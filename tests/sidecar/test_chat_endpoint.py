@@ -163,6 +163,27 @@ def test_chat_returns_tool_calls_and_then_resumes(client):
     assert body2["request_id"] == "req-tool-1"
 
 
+def test_chat_emits_x_simai_chain_header(client):
+    c, token, fake_chain = client
+    # Give the fake chain a state_snapshot() so the header path renders real values
+    fake_chain.state_snapshot = lambda: [
+        {"name": "ollama", "state": "ok", "failures": 0},
+        {"name": "anthropic", "state": "degraded(1)", "failures": 1},
+    ]
+    r = c.post(
+        "/v1/chat",
+        json={
+            "request_id": "req-h",
+            "scope": {"player_id": "p", "save_id": "s", "sim_id": "1"},
+            "player_message": "hi",
+            "sim_context": {},
+        },
+        headers={"X-SimAI-Token": token},
+    )
+    assert r.status_code == 200
+    assert r.headers["X-SimAI-Chain"] == "ollama:ok,anthropic:degraded(1)"
+
+
 def test_reset_clears_memory_for_scope(client):
     c, token, _ = client
     c.post(

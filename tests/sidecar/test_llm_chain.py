@@ -98,3 +98,28 @@ async def test_health_aggregates_per_provider():
     chain = ProviderChain([a, b])
     healths = await chain.health()
     assert {h.name for h in healths} == {"a", "b"}
+
+
+@pytest.mark.asyncio
+async def test_state_snapshot_after_failures():
+    a = _FakeProvider("a", behavior=lambda: ProviderError("down"))
+    b = _FakeProvider("b")
+    chain = ProviderChain([a, b], failures_to_open=3, cooldown_s=60)
+    await chain.generate("sys", [Message(role="user", content="x")])
+    snap = chain.state_snapshot()
+    by_name = {e["name"]: e for e in snap}
+    assert by_name["a"]["state"].startswith("degraded")
+    assert by_name["a"]["failures"] == 1
+    assert by_name["b"]["state"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_state_snapshot_marks_cold_after_breaker_opens():
+    a = _FakeProvider("a", behavior=lambda: ProviderError("down"))
+    b = _FakeProvider("b")
+    chain = ProviderChain([a, b], failures_to_open=2, cooldown_s=60)
+    await chain.generate("sys", [Message(role="user", content="x")])
+    await chain.generate("sys", [Message(role="user", content="x")])
+    snap = chain.state_snapshot()
+    by_name = {e["name"]: e for e in snap}
+    assert by_name["a"]["state"] == "cold"

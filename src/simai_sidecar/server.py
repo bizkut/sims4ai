@@ -82,6 +82,26 @@ class AutonomyRequest(BaseModel):
 _AUTONOMY_RE = re.compile(r'^(\s*)autonomy\s*=\s*.*$', re.MULTILINE)
 
 
+def _chain_state_header(chain: Any) -> str:
+    """Render the X-SimAI-Chain header value, tolerating fake/mock chains."""
+    import inspect
+    snap_fn = getattr(chain, "state_snapshot", None)
+    if not callable(snap_fn):
+        return "unknown"
+    try:
+        snap = snap_fn()
+    except Exception:
+        return "unknown"
+    if inspect.iscoroutine(snap):
+        # AsyncMock auto-generated attribute; close the coroutine and bail
+        snap.close()
+        return "unknown"
+    try:
+        return ",".join(f"{e['name']}:{e['state']}" for e in snap)
+    except (TypeError, KeyError):
+        return "unknown"
+
+
 def _replace_autonomy_in_toml(toml_text: str, level: str) -> str:
     if _AUTONOMY_RE.search(toml_text):
         return _AUTONOMY_RE.sub(rf'\1autonomy = "{level}"', toml_text, count=1)
@@ -169,6 +189,7 @@ def build_app() -> FastAPI:
         )
 
         provider = result.provider_used or "unknown"
+        chain_state = _chain_state_header(app.state.llm_chain)
         return JSONResponse(
             content=ChatResponse(
                 request_id=body.request_id,
@@ -176,7 +197,7 @@ def build_app() -> FastAPI:
                 provider=provider,
                 tool_calls=[tc.model_dump() for tc in result.pending_tool_calls],
             ).model_dump(),
-            headers={"X-SimAI-Provider": provider},
+            headers={"X-SimAI-Provider": provider, "X-SimAI-Chain": chain_state},
         )
 
     @app.post("/v1/events/player_action")
@@ -266,6 +287,7 @@ def build_app() -> FastAPI:
             cfg=cfg,
         )
         provider = result.provider_used or "unknown"
+        chain_state = _chain_state_header(app.state.llm_chain)
         return JSONResponse(
             content=ChatResponse(
                 request_id=body.request_id,
@@ -273,7 +295,7 @@ def build_app() -> FastAPI:
                 provider=provider,
                 tool_calls=[tc.model_dump() for tc in result.pending_tool_calls],
             ).model_dump(),
-            headers={"X-SimAI-Provider": provider},
+            headers={"X-SimAI-Provider": provider, "X-SimAI-Chain": chain_state},
         )
 
     @app.get("/v1/status")
