@@ -161,8 +161,9 @@ def build_app() -> FastAPI:
     app.state.llm_chain = build_chain(cfg.llm)
     from .memory.builder import build_memory_provider
     app.state.memory = build_memory_provider(cfg.memory)
-    from .agent.pending import PendingRegistry
-    app.state.pending = PendingRegistry()
+    from .agent.pending import SqlitePendingRegistry
+    from .config import get_simai_home as _get_home
+    app.state.pending = SqlitePendingRegistry(_get_home() / "pending.sqlite3")
 
     from .config import get_simai_home
     from .observability.audit import AuditLogger
@@ -267,7 +268,7 @@ def build_app() -> FastAPI:
             )
 
         # Peek at the parked state without removing it (for gating decisions)
-        parked = pending._by_id[body.request_id]
+        parked = pending.peek(body.request_id)
         scope_key = parked.scope.as_key()
         cfg = app.state.cfg
 
