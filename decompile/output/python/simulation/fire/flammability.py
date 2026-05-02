@@ -1,0 +1,49 @@
+# Decompiled with unpyc3
+from sims4.tuning.tunable import TunableVariant, HasTunableSingletonFactory, Tunable, AutoFactoryInit
+import placement
+import sims4.math
+import sims4.log
+logger = sims4.log.Logger('flammability', default_owner='nabaker')
+
+class TunableFlammableAreaVariant(TunableVariant):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, circle_around_object=DefaultObjectRadialFlammability.TunableFactory(), placement_footprint=ObjectFootprintFlammability.TunableFactory(), default='circle_around_object', **kwargs)
+
+class DefaultObjectRadialFlammability(HasTunableSingletonFactory):
+
+    def get_bounds_for_flammable_object(self, obj, fire_retardant_bonus):
+        location = sims4.math.Vector2(obj.position.x, obj.position.z)
+        radius = obj.object_radius
+        if obj.fire_retardant:
+            radius += fire_retardant_bonus
+        object_bounds = sims4.geometry.QtCircle(location, radius)
+        return object_bounds
+
+class ObjectFootprintFlammability(HasTunableSingletonFactory, AutoFactoryInit):
+    FACTORY_TUNABLES = {'use_largest_polygon': Tunable(description="""
+            When set, we use the largest polygon in the object's placement
+            footprint to generate the bounding box area.  Use this for complex
+            footprints with multiple placement polys like the large green screen;
+            if we can rely on the largest polygon as a good base.
+            """, tunable_type=bool, default=False)}
+
+    def get_bounds_for_flammable_object(self, obj, fire_retardant_bonus):
+        try:
+            if self.use_largest_polygon:
+                placement_footprint = placement.get_placement_footprint_polygon(obj.position, obj.orientation, obj.routing_surface, obj.get_footprint())
+            else:
+                placement_footprint = placement.get_accurate_placement_footprint_polygon(obj.position, obj.orientation, obj.scale, obj.get_footprint())
+            (lower_bound, upper_bound) = placement_footprint.bounds()
+            bounding_box = sims4.geometry.QtRect(sims4.math.Vector2(lower_bound.x, lower_bound.z), sims4.math.Vector2(upper_bound.x, upper_bound.z))
+        except ValueError as e:
+            logger.warn("""{} in get_bounds_for_flammable_object.
+Object: {}
+Orientation: {}""", e, obj, obj.orientation)
+            location = sims4.math.Vector2(obj.position.x, obj.position.z)
+            radius = obj.object_radius
+            if obj.fire_retardant:
+                radius += fire_retardant_bonus
+            bounding_box = sims4.geometry.QtCircle(location, radius)
+        return bounding_box
+

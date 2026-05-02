@@ -1,0 +1,307 @@
+# Decompiled with unpyc3
+import weakref
+from autonomy.content_sets import get_valid_aops_gen
+from element_utils import build_critical_section_with_finally
+from event_testing.results import TestResult
+from interactions import ParticipantType, ParticipantTypeReaction
+from interactions.constraint_variants import TunableGeometricConstraintVariant
+from interactions.constraints import Anywhere
+from interactions.context import InteractionContext, InteractionSource, QueueInsertStrategy
+from interactions.interaction_finisher import FinishingType
+from interactions.join_liability import JOIN_INTERACTION_LIABILITY, JoinInteractionLiability
+from interactions.priority import Priority, can_displace
+from interactions.utils.interaction_elements import XevtTriggeredElement
+from interactions.utils.loot_basic_op import BaseLootOperation
+from objects import HiddenReasonFlag
+from sims4.tuning.tunable import TunableReference, TunableEnumEntry, TunableList, Tunable, OptionalTunable, HasTunableSingletonFactory, AutoFactoryInit, TunableFactory, TunableSingletonFactory
+from singletons import DEFAULT
+import interactions.constraints
+import services
+import sims4.log
+logger = sims4.log.Logger('Reactions', default_owner='rmccord')
+
+class ReactionSi(AutoFactoryInit):
+    FACTORY_TUNABLES = {'affordance_target': OptionalTunable(description="""
+            If enabled, the pushed interaction will target a specified
+            participant.
+            """, tunable=TunableEnumEntry(description="""
+                The participant to be targeted by the pushed interaction.
+                """, tunable_type=ParticipantTypeReaction, default=ParticipantTypeReaction.TargetSim), enabled_by_default=True), 'affordance_run_priority': OptionalTunable(description="""
+            If enabled, specify the priority at which the affordance runs. This
+            may be different than 'affordance_priority'. For example. you might
+            want an affordance to push at high priority such that it cancels
+            existing interactions, but it runs at a lower priority such that it
+            can be more easily canceled.
+            """, tunable=TunableEnumEntry(description="""
+                The run priority for the specified affordance.
+                """, tunable_type=Priority, default=Priority.Low)), 'override_interaction_source': OptionalTunable(description="""
+            If enabled, we will override the source of this pushed SI.
+            
+            For example if we don't want a pushed SI to be easily canceled
+            by another user directed interaction, we can set this to be 
+            SCRIPT_WITH_USER_INTENT.
+            """, tunable=TunableEnumEntry(tunable_type=InteractionSource, default=InteractionSource.SCRIPT))}
+
+    @TunableFactory.factory_option
+    def get_affordance(pack_safe=False):
+        return {'affordance': TunableReference(description="""
+                The affordance to push on the subject.
+                """, manager=services.get_instance_manager(sims4.resources.Types.INTERACTION), class_restrictions=('SuperInteraction',), pack_safe=pack_safe)}
+
+    @TunableFactory.factory_option
+    def get_priority(enable_priority=True):
+        if enable_priority:
+            return {'affordance_priority': TunableEnumEntry(description="""
+                The priority at which the specified affordance is to be pushed.
+                
+                IMPORTANT: This will cancel any incompatible interactions the Sim
+                is currently running if they are at a lower priority. Autonomous
+                interactions are pushed at Low priority.
+                """, tunable_type=Priority, default=Priority.Low)}
+        else:
+            return {}
+
+    def _get_target_and_context(self, sim, resolver, source=DEFAULT, priority=DEFAULT, insert_strategy=QueueInsertStrategy.NEXT, must_run_next=False):
+        affordance_target = resolver.get_participant(self.affordance_target) if self.affordance_target is not None else None
+        if affordance_target is not None and affordance_target.is_sim:
+            affordance_target = affordance_target.sim_info.get_sim_instance()
+        source = InteractionSource.SCRIPT if source is DEFAULT else source
+        if self.override_interaction_source is not None:
+            source = self.override_interaction_source
+        priority = self.affordance_priority if priority is DEFAULT else priority
+        context = InteractionContext(sim, source, priority, run_priority=self.affordance_run_priority, insert_strategy=insert_strategy, must_run_next=must_run_next)
+        return (affordance_target, context)
+
+    def __call__(self, sim, resolver, source=DEFAULT, priority=DEFAULT, insert_strategy=QueueInsertStrategy.NEXT, must_run_next=False, **kwargs):
+        (target, context) = self._get_target_and_context(sim, resolver, source=source, priority=priority, insert_strategy=insert_strategy, must_run_next=must_run_next)
+        return sim.push_super_affordance(self.affordance, target, context, **kwargs)
+
+TunableReactionSi = TunableSingletonFactory.create_auto_factory(ReactionSi)
+
+class ReactionMixer(AutoFactoryInit):
+    FACTORY_TUNABLES = {'affordance_target': OptionalTunable(description="""
+            If enabled, the pushed interaction will target a specified
+            participant.
+            """, tunable=TunableEnumEntry(description="""
+                The participant to be targeted by the pushed interaction.
+                """, tunable_type=ParticipantTypeReaction, default=ParticipantTypeReaction.TargetSim)), 'super_affordance_override': OptionalTunable(description="""
+            If enabled, this super affordance will be the SI for the reaction
+            mixer. If disabled, we use the posture's SI. 
+            
+            Note: This should only be tuned if we are trying to push a
+            SocialMixerInteraction as a reaction mixer. In that case you want
+            to push its SocialSuperInteraction.
+            
+            Furthermore, if the pusher of this reaction is a Social interaction
+            whose SI matches the override type, we'll reuse that SI as the
+            mixer's SI.
+            """, tunable=TunableReference(description="""
+                The super affordance to use for this reaction mixer.
+                """, manager=services.get_instance_manager(sims4.resources.Types.INTERACTION), class_restrictions=('SocialSuperInteraction',), pack_safe=True))}
+
+    @TunableFactory.factory_option
+    def get_affordance(pack_safe=False):
+        return {'affordance': TunableReference(description="""
+                The affordance to push on the subject.
+                """, manager=services.get_instance_manager(sims4.resources.Types.INTERACTION), class_restrictions=('MixerInteraction',), pack_safe=pack_safe)}
+
+    def __call__(self, sim, resolver, insert_strategy=QueueInsertStrategy.NEXT, must_run_next=False, **kwargs):
+        if self.super_affordance_override is not None:
+            push_super_on_prepare = True
+            source_interaction = None
+            source_affordance = self.super_affordance_override
+            for super_interaction in sim.running_interactions_gen(self.super_affordance_override):
+                source_interaction = super_interaction
+                push_super_on_prepare = False
+                break
+        else:
+            push_super_on_prepare = False
+            source_interaction = sim.posture.source_interaction
+            if source_interaction is None:
+                logger.error('{} in posture {} does not have a source interaction', sim, sim.posture)
+                return TestResult(False, '{} in posture {} does not have a source interaction', sim, sim.posture)
+            source_affordance = source_interaction.super_affordance
+        for social_group in sim.get_groups_for_sim_gen():
+            if social_group.disallow_reaction_mixers:
+                return TestResult(False, 'Could not push reaction mixer {} on {}. Disallowed by social group {}', self.affordance, sim, social_group)
+        sim_specific_lockout = self.affordance.lock_out_time.target_based_lock_out if self.affordance.lock_out_time is not None else False
+        if sim_specific_lockout and sim.is_sub_action_locked_out(self.affordance):
+            return TestResult(False, 'Reaction Mixer Affordance {} is currently locked out.', self.affordance)
+        if self.affordance_target is not None:
+            targets = [target.get_sim_instance() if target.is_sim else target for target in resolver.get_participants(self.affordance_target) if target is not None]
+        else:
+            targets = [None]
+            if source_interaction is not None:
+                potential_targets = source_interaction.get_potential_mixer_targets()
+                targets.extend(self.affordance.filter_mixer_targets(source_interaction, potential_targets, sim))
+        context = InteractionContext(sim, InteractionSource.REACTION, Priority.High, insert_strategy=insert_strategy, must_run_next=must_run_next)
+        for target in targets:
+            for (aop, test_result) in get_valid_aops_gen(target, self.affordance, source_affordance, source_interaction, context, False, push_super_on_prepare=push_super_on_prepare, aop_kwargs=kwargs):
+                if not test_result:
+                    continue
+                interaction_constraint = aop.constraint_intersection(sim=sim, posture_state=None)
+                posture_constraint = sim.posture_state.posture_constraint_strict
+                constraint_intersection = interaction_constraint.intersect(posture_constraint)
+                if constraint_intersection.valid:
+                    mixer_result = aop.execute(context)
+                    if not mixer_result:
+                        continue
+                    if sim.queue.always_start_inertial:
+                        running_interaction = sim.queue.running
+                        if running_interaction is not None and not running_interaction.is_super:
+                            running_interaction.cancel(FinishingType.DISPLACED, cancel_reason_msg='Reaction displaced mixer.')
+                    return mixer_result
+        return TestResult(False, "Could not push reaction affordance {} on {}. It's likely that the Sim is in a posture that is incompatible with this mixer.", self.affordance, sim)
+
+TunableReactionMixer = TunableSingletonFactory.create_auto_factory(ReactionMixer)
+
+class ReactionLootOp(BaseLootOperation):
+    FACTORY_TUNABLES = {'si_reaction': OptionalTunable(description="""
+            A Super Interaction that is pushed on the Subject when this
+            loot op is applied. If the SI cannot displace other
+            interactions in the queue and a mixer reaction is tuned, then
+            the mixer will get pushed.
+            """, tunable=TunableReactionSi(description="""
+                A Super Interaction that is pushed on the Subject when this
+                loot op is applied.
+                """, get_affordance={'pack_safe': True}, get_priority={'enable_priority': True})), 'mixer_reaction': OptionalTunable(description="""
+            A mixer interaction to push on the subject. This will be attached
+            to the posture's SI so it must meet the constraints of the posture
+            or else it will not run. This interaction should primarily be used
+            to animate the Sim. Mixers are useful for reactions because we can
+            inject them into staging SIs.
+            
+            If an SI Reaction is tuned in addition to this mixer, then the
+            mixer will act as a fallback to the SI.
+            """, tunable=TunableReactionMixer(description="""\"
+                A reaction mixer that is pushed when this loot op runs. It will
+                only run if an SI reaction is not tuned, fails to run, or does
+                not run in a timely manner.
+                """, get_affordance={'pack_safe': True})), 'allow_rabbit_holed_sim': Tunable(description="""
+            If true we will allow pushing reactions to the sim in rabbit hole.
+            """, tunable_type=bool, default=False)}
+
+    def __init__(self, *args, si_reaction, mixer_reaction, allow_rabbit_holed_sim, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.si_reaction = si_reaction
+        self.mixer_reaction = mixer_reaction
+        self.allow_rabbit_holed_sim = allow_rabbit_holed_sim
+
+    def _push_mixer_reaction(self, sim, resolver):
+        return self.mixer_reaction(sim, resolver)
+
+    def _push_si_reaction(self, sim, resolver):
+        return self.si_reaction(sim, resolver)
+
+    def _should_fallback_to_mixer_reaction(self, sim, interaction):
+        for running_interaction in sim.si_state:
+            if not running_interaction.is_guaranteed():
+                continue
+            if can_displace(interaction, running_interaction):
+                continue
+            if sim.si_state.are_sis_compatible(running_interaction, interaction):
+                continue
+            return True
+        return False
+
+    def _apply_to_subject_and_target(self, subject, target, resolver):
+        if subject is None:
+            logger.error('Attempting to play a reaction on a None subject for participant {}. Loot: {}', self.subject, self, owner='rmccord')
+            return
+        if not subject.is_sim:
+            logger.error('Attempting to play a reaction on subject: {}, that is not a Sim. Loot: {}', self.subject, self, owner='rmccord')
+            return
+        allow_hidden_flags = HiddenReasonFlag.RABBIT_HOLE if self.allow_rabbit_holed_sim else HiddenReasonFlag.NONE
+        sim = subject.sim_info.get_sim_instance(allow_hidden_flags=allow_hidden_flags)
+        if sim is None:
+            return
+        if self.si_reaction is not None:
+            result = self._push_si_reaction(sim, resolver)
+            if self.mixer_reaction is not None and (not result or self._should_fallback_to_mixer_reaction(sim, result.execute_result.interaction)):
+                self._push_mixer_reaction(sim, resolver)
+        elif self.mixer_reaction is not None:
+            self._push_mixer_reaction(sim, resolver)
+
+class ReactionTriggerElement(XevtTriggeredElement):
+    FACTORY_TUNABLES = {'reaction_affordance': TunableReference(description="""
+            The affordance to push on other Sims.
+            """, manager=services.get_instance_manager(sims4.resources.Types.INTERACTION)), 'reaction_target': TunableEnumEntry(description="""
+            The subject of this interaction that will be set as the target of the pushed reaction_affordance.
+            """, tunable_type=ParticipantType, default=ParticipantType.Actor), 'reaction_constraints': TunableList(description="""
+            The constraints that Sims on the lot have to satisfy such that reaction_affordance is pushed on them.
+            """, tunable=TunableGeometricConstraintVariant(description="""
+                The constraints that Sims on the lot have to satisfy such that reaction_affordance is pushed on them.
+                """, constraint_locked_args={'multi_surface': True}, circle_locked_args={'require_los': False}, disabled_constraints={'spawn_points', 'current_position'})), 'trigger_on_late_arrivals': Tunable(description="""
+            If checked, Sims entering the reaction area after the reaction is
+            first triggered will also react, up until when the interaction is
+            canceled.
+            """, tunable_type=bool, default=False), 'optional_participant': OptionalTunable(description="""
+            The optional subject of this interaction that will be set as the mentor/mentee of the pushed 
+            reaction_affordance. If the optional participant is enabled, 
+            the trigger reaction will ONLY be executed on this participant
+            """, tunable=TunableEnumEntry(tunable_type=ParticipantType, default=ParticipantType.Actor)), 'save_participants': Tunable(description="""
+            If checked, The save participant of this interaction will be saved in the reaction_affordance as well.
+            """, tunable_type=bool, default=False), 'override_interaction_source': OptionalTunable(description="""
+            If enabled, we will override the source of this pushed SI.
+    
+            For example if we don't want a pushed SI to be easily canceled
+            by another user directed interaction, we can set this to be 
+            SCRIPT_WITH_USER_INTENT.
+            """, tunable=TunableEnumEntry(tunable_type=InteractionSource, default=InteractionSource.SCRIPT))}
+
+    def __init__(self, interaction, *args, sequence=(), **kwargs):
+        super().__init__(interaction, *args, sequence=sequence, **kwargs)
+        self._reaction_target_sim = self.interaction.get_participant(self.reaction_target)
+        self._reaction_constraint = None
+        self._triggered_sims = _instances = weakref.WeakSet()
+
+    @classmethod
+    def on_affordance_loaded_callback(cls, affordance, reaction_trigger_element, object_tuning_id=DEFAULT):
+
+        def sim_can_execute_affordance(interaction, sim):
+            context = InteractionContext(sim, InteractionContext.SOURCE_SCRIPT, Priority.High)
+            return sim.test_super_affordance(reaction_trigger_element.reaction_affordance, interaction.target, context)
+
+        affordance.register_sim_can_violate_privacy_callback(sim_can_execute_affordance, object_tuning_id=object_tuning_id)
+
+    def _build_outer_elements(self, sequence):
+        if self.trigger_on_late_arrivals:
+            return build_critical_section_with_finally(sequence, self._remove_constraints)
+        return sequence
+
+    def _do_behavior(self):
+        self._reaction_constraint = Anywhere()
+        for tuned_reaction_constraint in self.reaction_constraints:
+            self._reaction_constraint = self._reaction_constraint.intersect(tuned_reaction_constraint.create_constraint(None, target=self._reaction_target_sim))
+        if self.trigger_on_late_arrivals:
+            self._reaction_target_sim.reaction_triggers[self.interaction] = self
+        if self.optional_participant is not None:
+            optional_sim = self.interaction.get_participant(self.optional_participant)
+            if optional_sim is not None:
+                self.intersect_and_execute(optional_sim)
+        else:
+            for sim in services.sim_info_manager().instanced_sims_gen():
+                self.intersect_and_execute(sim)
+
+    def intersect_and_execute(self, sim):
+        if sim in self._triggered_sims:
+            return
+        participants = self.interaction.get_participants(ParticipantType.AllSims)
+        if sim not in participants:
+            sim_constraint = interactions.constraints.Transform(sim.transform, routing_surface=sim.routing_surface)
+            interaction_context = InteractionContext.SOURCE_SCRIPT
+            if self.override_interaction_source is not None:
+                interaction_context = self.override_interaction_source
+            context = InteractionContext(sim, interaction_context, Priority.High)
+            if sim_constraint.intersect(self._reaction_constraint).valid:
+                kwargs = {}
+                if self.save_participants:
+                    kwargs['saved_participants'] = self.interaction._saved_participants
+                result = sim.push_super_affordance(self.reaction_affordance, self._reaction_target_sim, context, **kwargs)
+                if result:
+                    self.interaction.add_liability(JOIN_INTERACTION_LIABILITY, JoinInteractionLiability(result.interaction))
+                self._triggered_sims.add(sim)
+
+    def _remove_constraints(self, *_, **__):
+        self._reaction_target_sim.reaction_triggers.pop(self.interaction, None)
+

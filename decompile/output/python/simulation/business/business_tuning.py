@@ -1,0 +1,34 @@
+# Decompiled with unpyc3
+import services
+import sims4.resources
+from business.business_enums import BusinessType, BusinessEmployeeType
+from sims4.tuning.tunable import TunableMapping, TunableEnumEntry, TunableReference, Tunable, TunableTuple
+from sims4.tuning.tunable_base import ExportModes, EnumBinaryExportType
+from vfx import PlayEffect
+
+class BusinessTuning:
+    BUSINESS_TYPE_TO_BUSINESS_DATA_MAP = TunableMapping(description="""
+        A mapping of business types to the business tuning for that type.
+        """, key_type=TunableEnumEntry(description="""
+            The business type to map to reference to business tuning.
+            """, tunable_type=BusinessType, default=BusinessType.INVALID, invalid_enums=(BusinessType.INVALID,), binary_type=EnumBinaryExportType.EnumUint32), key_name='Business Type', value_type=TunableReference(description="""
+            A reference to the Business tuning that corresponds to the tuned Business Type.
+            """, manager=services.get_instance_manager(sims4.resources.Types.BUSINESS), pack_safe=True), value_name='Business Tuning', tuple_name='BusinessTypeDataMap', export_modes=ExportModes.All)
+    LEGACY_RETAIL_ADDITIONAL_SLOT_EMPLOYEE_TYPE = TunableEnumEntry(description="""
+        Set the default employee type that gain the additional employee
+        slot when loading legacy retail saves.
+        """, tunable_type=BusinessEmployeeType, default=BusinessEmployeeType.INVALID, invalid_enums=(BusinessEmployeeType.INVALID,))
+
+class TunableStarRatingVfxMapping(TunableMapping):
+
+    def __init__(self, **kwargs):
+        super().__init__(key_name='Customer Star Rating', key_type=Tunable(description="""
+                The current star rating for the customer.
+                """, tunable_type=int, default=1), value_name='Star VFX', value_type=TunableTuple(description="""
+                The various VFX to play for this star rating.
+                """, initial_vfx=PlayEffect.TunableFactory(description="""
+                    VFX to play when the star rating is first applied to the customer.
+                    """), rating_change_vfx=PlayEffect.TunableFactory(description="""
+                    VFX to play when a typical star rating change occurs.
+                    """)), **kwargs)
+
