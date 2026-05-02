@@ -1,6 +1,7 @@
 """Ordered fallback chain over a list of LLMProviders."""
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -17,6 +18,43 @@ from .base import (
 )
 
 log = logging.getLogger(__name__)
+llm_io_log = logging.getLogger("simai_sidecar.llm.io")
+
+
+def _log_llm_io(event: str, provider: str, payload: dict[str, object]) -> None:
+    if llm_io_log.disabled or not llm_io_log.isEnabledFor(logging.INFO):
+        return
+    entry: dict[str, object] = {
+        "event": event,
+        "provider": provider,
+        **payload,
+    }
+    llm_io_log.info(json.dumps(entry, default=str, ensure_ascii=False))
+
+
+def _request_payload(
+    *,
+    system: str,
+    messages: list[Message],
+    tools: list[ToolSchema] | None,
+    max_tokens: int,
+    stream: bool,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "system": system,
+        "messages": [m.model_dump() for m in messages],
+        "max_tokens": max_tokens,
+        "stream": stream,
+    }
+    if tools:
+        payload["tools"] = [t.model_dump() for t in tools]
+    return payload
+
+
+def _reply_payload(reply: AssistantMessage) -> dict[str, object]:
+    if reply.kind == "text":
+        return {"kind": reply.kind, "text": reply.text}
+    return {"kind": reply.kind, "tool_calls": reply.tool_calls}
 
 
 @dataclass
@@ -120,7 +158,19 @@ class ProviderChain:
             attempted.append(provider.name)
             try:
                 start = time.monotonic()
+                _log_llm_io(
+                    "request",
+                    provider.name,
+                    _request_payload(
+                        system=system,
+                        messages=messages,
+                        tools=tools,
+                        max_tokens=max_tokens,
+                        stream=False,
+                    ),
+                )
                 reply = await provider.generate(system, messages, tools=tools, max_tokens=max_tokens)
+                _log_llm_io("response", provider.name, _reply_payload(reply))
                 self._record_success(provider.name)
                 log.info(
                     "provider=%s latency_ms=%d ok",
@@ -187,6 +237,17 @@ class ProviderChain:
 
             attempted.append(provider.name)
             try:
+                _log_llm_io(
+                    "request",
+                    provider.name,
+                    _request_payload(
+                        system=system,
+                        messages=messages,
+                        tools=tools,
+                        max_tokens=max_tokens,
+                        stream=True,
+                    ),
+                )
                 stream = provider.stream_generate(
                     system, messages, tools=tools, max_tokens=max_tokens,
                 )
@@ -205,8 +266,27 @@ class ProviderChain:
                     log.warning("provider=%s stream failed at start: %s", provider.name, e)
                     continue
                 yield first
+                text_acc = ""
+                tool_calls_acc: list[dict[str, object]] = []
                 async for event in stream:
+                    if getattr(event, "type", None) == "delta":
+                        text_acc += getattr(event, "text", "")
+                    elif getattr(event, "type", None) == "tool_calls":
+                        tool_calls_acc = list(getattr(event, "tool_calls", []))
+                    elif getattr(event, "type", None) == "end":
+                        end_tool_calls = getattr(event, "tool_calls", [])
+                        if end_tool_calls:
+                            tool_calls_acc = list(end_tool_calls)
                     yield event
+                _log_llm_io(
+                    "response",
+                    provider.name,
+                    {
+                        "kind": "stream",
+                        "text": text_acc,
+                        "tool_calls": tool_calls_acc,
+                    },
+                )
                 self._record_success(provider.name)
                 return
             except ProviderError as e:

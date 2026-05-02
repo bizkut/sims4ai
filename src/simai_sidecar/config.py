@@ -25,14 +25,22 @@ model     = "claude-sonnet-4-6"
 api_key   = "${ANTHROPIC_API_KEY}"
 timeout_s = 20
 
+[llm.providers.openai]
+model          = "gpt-4o-mini"
+base_url       = "https://api.openai.com/v1"
+api_key        = "${OPENAI_API_KEY}"
+timeout_s      = 20
+supports_tools = true
+is_paid        = true
+
 [memory]
 provider         = "simplemem"
 share_household  = false
 
 [memory.providers.simplemem]
 storage_dir       = "~/.simai/data/memory"
-llm_provider      = "ollama"
-embedding_model   = "nomic-embed-text"
+llm_provider      = "openai"
+embedding_model   = "Qwen/Qwen3-Embedding-0.6B"
 modality          = "text"
 compression_every = 20
 retention_days    = 90
@@ -53,6 +61,7 @@ file        = "~/.simai/sidecar.log"
 rotation_mb = 10
 keep_files  = 5
 audit_tools = true
+audit_llm_io = false
 """
 
 
@@ -76,9 +85,19 @@ class AnthropicProviderConfig(BaseModel):
     timeout_s: float = 20.0
 
 
+class OpenAIProviderConfig(BaseModel):
+    model: str = "gpt-4o-mini"
+    base_url: str = "https://api.openai.com/v1"
+    api_key: str = "${OPENAI_API_KEY}"
+    timeout_s: float = 20.0
+    supports_tools: bool = True
+    is_paid: bool = True
+
+
 class LLMProvidersConfig(BaseModel):
     ollama: OllamaProviderConfig = Field(default_factory=OllamaProviderConfig)
     anthropic: AnthropicProviderConfig = Field(default_factory=AnthropicProviderConfig)
+    openai: OpenAIProviderConfig = Field(default_factory=OpenAIProviderConfig)
 
 
 class LLMConfig(BaseModel):
@@ -89,8 +108,8 @@ class LLMConfig(BaseModel):
 
 class SimpleMemConfig(BaseModel):
     storage_dir: str = "~/.simai/data/memory"
-    llm_provider: str = "ollama"
-    embedding_model: str = "nomic-embed-text"
+    llm_provider: str = "openai"
+    embedding_model: str = "Qwen/Qwen3-Embedding-0.6B"
     modality: Literal["text", "omni"] = "text"
     compression_every: int = 20
     retention_days: int = 90
@@ -101,7 +120,7 @@ class MemoryProvidersConfig(BaseModel):
 
 
 class MemoryConfig(BaseModel):
-    provider: Literal["simplemem", "mem0", "supermemory", "none"] = "simplemem"
+    provider: Literal["simplemem", "none"] = "simplemem"
     share_household: bool = False
     providers: MemoryProvidersConfig = Field(default_factory=MemoryProvidersConfig)
 
@@ -127,6 +146,7 @@ class LoggingConfig(BaseModel):
     rotation_mb: int = 10
     keep_files: int = 5
     audit_tools: bool = True
+    audit_llm_io: bool = False
 
 
 class SidecarConfig(BaseModel):

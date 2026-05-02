@@ -44,8 +44,8 @@ SimAI is a Sims 4 script mod that turns the active Sim into a self-aware agent b
 ### 2.1 v1 (this document)
 
 - Sidecar service (`simai-sidecar`) with FastAPI + LangGraph + pluggable provider chains
-- LLM providers: Ollama, Anthropic, OpenAI-compatible, Gemini; ordered fallback chain with circuit breaker
-- Memory providers: SimpleMem (default), Mem0, Supermemory, `none`; per-`(player, save, sim)` keying
+- LLM providers: Ollama, Anthropic, OpenAI-compatible; ordered fallback chain with circuit breaker
+- Memory providers: SimpleMem (default) and `none`; per-`(player, save, sim)` keying
 - Five autonomy levels with strict tool gating in the sidecar
 - Versioned HTTP wire protocol over `127.0.0.1` with shared-secret auth
 - `.ts4script` rewritten as a thin context collector + notification renderer + tool executor
@@ -86,7 +86,7 @@ SimAI is a Sims 4 script mod that turns the active Sim into a self-aware agent b
 │  │   └────────────────────────────────────────────────┘   │  │ :8765     │
 │  └────────────────────────────────────────────────────────┘  │           │
 │                                                              │           │
-│  ┌─── simai-sidecar (host Python 3.10+, FastAPI/Uvicorn) ─◄──┘           │
+│  ┌─── simai-sidecar (host Python 3.12+, FastAPI/Uvicorn) ─◄──┘           │
 │  │                                                          │            │
 │  │   FastAPI router ──► LangGraph state machine             │            │
 │  │                       │                                  │            │
@@ -96,8 +96,8 @@ SimAI is a Sims 4 script mod that turns the active Sim into a self-aware agent b
 │  │                       │                                  │     │      │
 │  │                       │                                  │     ▼      │
 │  │                       │                                  │   Anthropic│
-│  │                       ├─► tools    (round-trip to game)  │   Gemini   │
-│  │                       └─► consolidate (MemoryProvider)   │   OpenAI…  │
+│  │                       ├─► tools    (round-trip to game)  │   OpenAI…  │
+│  │                       └─► consolidate (MemoryProvider)   │            │
 │  │                                                          │            │
 │  │   Storage:  ~/.simai/{sidecar.toml, token, sidecar.log}  │            │
 │  │             ~/.simai/data/memory/  (SimpleMem LanceDB+SQLite)         │
@@ -201,14 +201,10 @@ simai_sidecar/
 │   ├── chain.py             # ordered fallback + circuit breaker
 │   ├── ollama.py
 │   ├── anthropic.py
-│   ├── openai_compat.py     # also covers Together/Groq/OpenRouter/vLLM/LM Studio
-│   ├── gemini.py
-│   └── langchain_adapter.py # wrap any BaseChatModel as LLMProvider
+│   └── openai_compatible.py # also covers Together/Groq/OpenRouter/vLLM/LM Studio
 ├── memory/
 │   ├── base.py              # MemoryProvider Protocol, MemKey
 │   ├── simplemem.py         # default
-│   ├── mem0.py
-│   ├── supermemory.py
 │   └── none.py              # session-only, no persistence
 ├── tools/
 │   ├── registry.py          # autonomy → tool set mapping
@@ -250,9 +246,7 @@ class LLMProvider(Protocol):
 |---|---|---|---|---|
 | `ollama` | `http://localhost:11434/api/chat` | Model-dependent (Llama 3.1, Qwen2.5 ✓; smaller models ✗) | ✓ | Default. Fully offline. |
 | `anthropic` | Anthropic Messages API | ✓ (native) | ✓ | Recommended fallback. Use `claude-sonnet-4-6` for fast/cheap, `claude-opus-4-7` for max quality. |
-| `openai_compat` | Any `/v1/chat/completions` | Server-dependent | ✓ | Covers Together, Groq, OpenRouter, vLLM, LM Studio. |
-| `gemini` | Google Generative AI | ✓ | ✓ | Cheap and fast; good budget cloud option. |
-| `langchain_adapter` | Any `langchain_core.language_models.BaseChatModel` | Inherited | Inherited | Escape hatch for Bedrock, Cohere, Mistral, Vertex without making LangChain a hard dependency. |
+| `openai` | Any `/v1/chat/completions` | Server-dependent | ✓ | Covers OpenAI, Together, Groq, OpenRouter, vLLM, LM Studio. |
 
 **[v0.1]** today: a single hardcoded `urllib` POST to Anthropic with `claude-sonnet-4-20250514` (an outdated model id). Replace with the chain below.
 
@@ -341,8 +335,6 @@ class MemoryProvider(Protocol):
 | Adapter | Storage | Network | Notes |
 |---|---|---|---|
 | `simplemem` | LanceDB + SQLite (embedded) | None | **Default.** MIT, semantic-lossless compression, ~30× fewer tokens than Mem0 at higher LoCoMo F1, multimodal-capable. |
-| `mem0` | Pluggable (Qdrant/Chroma/SQLite-vec) | None for local backends | Largest ecosystem, native LangGraph hooks, three-tier scope model maps cleanly to `(player, save, sim)`. |
-| `supermemory` | Hosted SaaS | ✓ (cloud) | Strongest benchmarks (LongMemEval, LoCoMo), but breaks offline guarantee; opt-in for users who want it. |
 | `none` | In-process list | None | Session-only, no persistence. Equivalent to today's [v0.1] behavior. Zero setup. |
 
 **Default rationale (SimpleMem):** local LanceDB+SQLite means zero extra infra, the `add_dialogue / ask` API maps 1:1 to chat turns, and 30× token efficiency cashes out as cheaper Anthropic-fallback bills *and* fits inside small Ollama models' tight context windows. Risks: younger project, no native LangGraph adapter (we write the two-node wrapper), pin a known-good version.
@@ -587,26 +579,23 @@ model     = "claude-sonnet-4-6"
 api_key   = "${ANTHROPIC_API_KEY}"
 timeout_s = 20
 
-[llm.providers.gemini]
-model     = "gemini-2.5-flash"
-api_key   = "${GEMINI_API_KEY}"
-timeout_s = 20
-
-[llm.providers.openai_compat]
+[llm.providers.openai]
 model     = "gpt-4o-mini"
 api_key   = "${OPENAI_API_KEY}"
 base_url  = "https://api.openai.com/v1"
 timeout_s = 20
+supports_tools = true
+is_paid = true
 
 # ─── Memory ──────────────────────────────────────────────────────────
 [memory]
-provider         = "simplemem"        # simplemem | mem0 | supermemory | none
+provider         = "simplemem"        # simplemem | none
 share_household  = false              # true = exposes household-scoped memory across Sims
 
 [memory.providers.simplemem]
 storage_dir       = "~/.simai/data/memory"
-llm_provider      = "ollama"          # routes through the LLM chain
-embedding_model   = "nomic-embed-text"
+llm_provider      = "openai"          # uses [llm.providers.openai] for compression
+embedding_model   = "Qwen/Qwen3-Embedding-0.6B"
 modality          = "text"            # text | omni
 compression_every = 20
 retention_days    = 90
@@ -638,6 +627,7 @@ file          = "~/.simai/sidecar.log"
 rotation_mb   = 10
 keep_files    = 5
 audit_tools   = true                  # log every tool call with args
+audit_llm_io  = false                 # opt-in full prompt/response logging
 ```
 
 ---
@@ -707,7 +697,6 @@ Player-facing diagnostic. Runs and prints:
 | Ollama 70B (RTX 4090) | 500ms–1.5s | 4–8s | $0 |
 | Anthropic Sonnet 4.6 | 400–800ms | 1–2s | ~$0.002 |
 | Anthropic Opus 4.7 | 600ms–1.2s | 2–4s | ~$0.015 |
-| Gemini 2.5 Flash | 300–600ms | 1–2s | ~$0.0005 |
 
 Numbers are illustrative; the sidecar logs real per-request latencies for the player to inspect.
 
@@ -730,14 +719,14 @@ Numbers are illustrative; the sidecar logs real per-request latencies for the pl
 
 This is the section to surface in user-facing READMEs and store pages. Steps 1–3 are one-time setup; 4–5 are per-launch.
 
-### Step 1 — Install Python 3.10 or newer (host)
+### Step 1 — Install Python 3.12 or newer (host)
 
 The sidecar runs on **your computer's Python**, not the game's. Download from [python.org](https://www.python.org/downloads/) and check the "Add Python to PATH" box on Windows.
 
 Verify:
 
 ```bash
-python --version          # should print 3.10+
+python --version          # should print 3.12+
 ```
 
 ### Step 2 — Install the sidecar
@@ -845,7 +834,7 @@ Leave the terminal open. Launch The Sims 4, load a household, select a Sim, open
 - **Bundled launcher.** PyInstaller `SimAI.exe` / `SimAI.app`. One-click launch, optional "start The Sims 4 too" toggle, system-tray icon, automatic update check.
 - **Multimodal memory.** Switch SimpleMem to Omni mode. Periodic in-game screenshots fed to memory; the Sim can recall "the time the player built me that ugly green wallpaper."
 - **Multi-Sim awareness.** Default `share_household = true`. Sims in the same household share a "household" scope (player's name, recent moves) while keeping per-Sim private memories isolated.
-- **Streaming replies.** SSE on `/v1/chat`; in-game UI shows a "typing…" indicator and reveals tokens as they arrive.
+- **Additional providers.** Gemini plus hosted memory providers such as Mem0 and Supermemory.
 
 ### v2 — Ecosystem
 

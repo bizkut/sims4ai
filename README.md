@@ -21,7 +21,7 @@ The full step-by-step guide lives at **[`docs/SETUP.md`](docs/SETUP.md)** — co
 git clone <repo-url> simsai && cd simsai
 make install        # venv + editable install + dev deps
 make init           # ~/.simai/sidecar.toml + token
-echo 'ANTHROPIC_API_KEY=sk-ant-...' > .env
+echo 'OPENAI_API_KEY=sk-...' > .env      # or ANTHROPIC_API_KEY / Ollama-only config
 make doctor         # verify Python, config, providers, mods folder
 make run            # start sidecar (leave running)
 

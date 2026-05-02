@@ -43,20 +43,37 @@ PY37_CANDIDATES_WIN_USER = [
 ]
 
 
+def is_python37(python_path: str) -> bool:
+    """Return True only when the candidate can run and reports Python 3.7."""
+    try:
+        out = subprocess.run([python_path, "--version"], capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    version = (out.stdout or out.stderr).strip()
+    return "Python 3.7" in version
+
+
 def find_python37() -> str:
     """Return path to a Python 3.7 interpreter, or raise."""
     # 1. Explicit override via env var
     env = os.environ.get("PYTHON37")
-    if env and Path(env).exists():
+    if env and Path(env).exists() and is_python37(env):
         return env
 
-    # 2. Native Linux python3.7 on PATH
+    # 2. pyenv installs. Prefer real interpreter paths over shims, because
+    # `python3.7` shims can fail when the repo-local version is pinned to 3.12.
+    pyenv_root = Path(os.environ.get("PYENV_ROOT", Path.home() / ".pyenv")).expanduser()
+    for cand in sorted(pyenv_root.glob("versions/3.7*/bin/python3.7")):
+        if is_python37(str(cand)):
+            return str(cand)
+
+    # 3. Native Linux/macOS python3.7 on PATH
     for cand in ("python3.7", "python37"):
         path = shutil.which(cand)
-        if path:
+        if path and is_python37(path):
             return path
 
-    # 3. Windows install paths visible from WSL
+    # 4. Windows install paths visible from WSL
     candidates = list(PY37_CANDIDATES_WIN)
     if Path("/mnt/c/Users").is_dir():
         for user_dir in Path("/mnt/c/Users").iterdir():
@@ -65,7 +82,7 @@ def find_python37() -> str:
             for tmpl in PY37_CANDIDATES_WIN_USER:
                 candidates.append(tmpl.format(user=user_dir.name))
     for cand in candidates:
-        if Path(cand).exists():
+        if Path(cand).exists() and is_python37(cand):
             return cand
 
     raise RuntimeError(

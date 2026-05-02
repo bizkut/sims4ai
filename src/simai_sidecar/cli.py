@@ -5,7 +5,6 @@ import argparse
 import atexit
 import logging
 import os
-import platform
 import signal
 import sys
 from pathlib import Path

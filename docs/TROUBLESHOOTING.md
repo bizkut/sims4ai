@@ -86,6 +86,33 @@ If `8765` is permanently occupied by something else, change `[network].port` in 
 
 ---
 
+## OpenAI says `You didn't provide an API key`
+
+**Cause:** `[llm.providers.openai].api_key` still resolves to an empty value in the sidecar process. This can happen even when the key exists in another terminal, because `simai-sidecar run` only inherits the environment it was started with.
+
+**Fix:** either put `OPENAI_API_KEY=sk-...` in the repo-root `.env` and start with `make run`, or export it in the same shell before launching:
+
+```bash
+export OPENAI_API_KEY=sk-...
+simai-sidecar run
+```
+
+Your config should reference the variable instead of pasting the key:
+
+```toml
+[llm]
+chain = ["openai"]
+
+[llm.providers.openai]
+api_key = "${OPENAI_API_KEY}"
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+```
+
+If SimpleMem is configured with `llm_provider = "openai"`, it uses this same OpenAI provider config for memory compression.
+
+---
+
 ## `ai.status` reports `SIDECAR_UNREACHABLE`
 
 **Cause:** The mod can't reach the sidecar over loopback.
@@ -212,10 +239,26 @@ provider = "simplemem"
 
 [memory.providers.simplemem]
 storage_dir       = "~/.simai/data/memory"
+llm_provider      = "openai"
+embedding_model   = "Qwen/Qwen3-Embedding-0.6B"
 retention_days    = 90
 ```
 
 Restart the sidecar.
+
+---
+
+## SimpleMem prints `lance library is required` while adding memories
+
+**Cause:** SimpleMem can store memory, but its full-text/vector index dependency is missing. You may see memories being added and then a warning about Lance index creation being skipped.
+
+**Fix:** install the SimpleMem extra through SimAI first:
+
+```bash
+uv pip install -e ".[simplemem]"
+```
+
+If the warning remains, install the package SimpleMem is asking for in the same environment, then restart the sidecar.
 
 ---
 

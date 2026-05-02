@@ -4,6 +4,8 @@ exercises the real lib."""
 from __future__ import annotations
 
 import importlib.util
+from dataclasses import dataclass
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -90,6 +92,28 @@ async def test_retention_days_drops_scope_when_all_writes_aged_out(monkeypatch):
     monkeypatch.setattr(_time, "time", lambda: 2 * 86400.0)
     await p.add(("p", "s", "1"), [Turn(role="user", content="new")])
     assert factory_calls["n"] == 2   # the prune dropped the handle, factory rebuilt
+
+
+def test_simplemem_provider_sets_embedding_model(monkeypatch, tmp_path):
+    import simai_sidecar.memory.simplemem as simplemem_mod
+
+    @dataclass
+    class _Cfg:
+        embedding_model: str = "old-embedding"
+
+    cfg = _Cfg()
+    fake_module = MagicMock()
+    fake_module.get_config.return_value = cfg
+
+    monkeypatch.setattr(simplemem_mod.importlib, "import_module", lambda _name: fake_module)
+
+    SimpleMemProvider(
+        storage_dir=tmp_path,
+        embedding_model="Qwen/Qwen3-Embedding-0.6B",
+    )
+
+    updated = fake_module.set_config.call_args.args[0]
+    assert updated.embedding_model == "Qwen/Qwen3-Embedding-0.6B"
 
 
 @pytest.mark.skipif(

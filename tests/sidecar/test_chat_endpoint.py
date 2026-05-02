@@ -63,6 +63,40 @@ def test_chat_requires_token(client):
     assert r.status_code == 401
 
 
+def test_hey_alias_returns_greeting(client):
+    c, token, fake_chain = client
+    r = c.post(
+        "/v1/hey",
+        json={
+            "request_id": "req-hey",
+            "scope": {"player_id": "p", "save_id": "s", "sim_id": "1"},
+            "player_message": "ignored",
+            "sim_context": {"sim_name": "Bella"},
+        },
+        headers={"X-SimAI-Token": token},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "*waves*"
+    call = fake_chain.generate.await_args
+    assert call is not None
+    messages = call.kwargs["messages"]
+    assert messages[0].content == "(player just opened the chat — greet them)"
+
+
+def test_hey_requires_token(client):
+    c, _, _ = client
+    r = c.post(
+        "/v1/hey",
+        json={
+            "request_id": "req-hey",
+            "scope": {"player_id": "p", "save_id": "s", "sim_id": "1"},
+            "player_message": None,
+            "sim_context": {},
+        },
+    )
+    assert r.status_code == 401
+
+
 def test_status_reports_chain_health(client):
     c, token, _ = client
     r = c.get("/v1/status", headers={"X-SimAI-Token": token})

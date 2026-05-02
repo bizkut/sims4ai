@@ -35,3 +35,7 @@ def configure_logging(cfg: LoggingConfig) -> None:
     stream_handler = logging.StreamHandler()
     stream_handler.setFormatter(fmt)
     root.addHandler(stream_handler)
+
+    # Full prompt/response logging is intentionally opt-in: these records can
+    # contain player text, Sim context, memories, tool results, and model output.
+    logging.getLogger("simai_sidecar.llm.io").disabled = not cfg.audit_llm_io

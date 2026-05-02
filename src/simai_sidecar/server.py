@@ -312,7 +312,7 @@ def build_app() -> FastAPI:
     app.state.cfg = cfg
     app.state.llm_chain = build_chain(cfg.llm)
     from .memory.builder import build_memory_provider
-    app.state.memory = build_memory_provider(cfg.memory)
+    app.state.memory = build_memory_provider(cfg.memory, cfg.llm)
     from .agent.pending import SqlitePendingRegistry
     from .config import get_simai_home as _get_home
     app.state.pending = SqlitePendingRegistry(_get_home() / "pending.sqlite3")
@@ -357,6 +357,17 @@ def build_app() -> FastAPI:
         wants_stream = bool(accept and "text/event-stream" in accept)
         if wants_stream:
             return await _chat_streaming(body, app)
+        return await _chat_blocking(body, app)
+
+    @app.post("/v1/hey")
+    async def hey(
+        body: ChatRequest,
+        x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
+        x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
+    ) -> JSONResponse:
+        _check_client_version(x_simai_client)
+        _require_token(x_simai_token)
+        body.player_message = None
         return await _chat_blocking(body, app)
 
     @app.post("/v1/events/player_action")

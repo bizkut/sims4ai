@@ -1,7 +1,18 @@
+import json
+import logging
+
 import pytest
 
 from simai_sidecar.errors import ChainExhaustedError, ProviderError
-from simai_sidecar.llm.base import Message, ProviderHealth, TextReply, ToolSchema
+from simai_sidecar.llm.base import (
+    Message,
+    ProviderHealth,
+    StreamDelta,
+    StreamEnd,
+    StreamStart,
+    TextReply,
+    ToolSchema,
+)
 from simai_sidecar.llm.chain import ProviderChain
 
 
@@ -30,6 +41,13 @@ class _FakeProvider:
         self.probe_count += 1
         if self.probe_sets_tools_to is not None:
             self.supports_tools = self.probe_sets_tools_to
+
+    async def stream_generate(self, system, messages, tools=None, max_tokens=512, timeout_s=20.0):
+        _ = system, messages, tools, max_tokens, timeout_s
+        yield StreamStart(provider=self.name)
+        yield StreamDelta(text="hi ")
+        yield StreamDelta(text=f"from {self.name}")
+        yield StreamEnd(tool_calls=[])
 
 
 @pytest.mark.asyncio
@@ -193,3 +211,66 @@ async def test_chain_probe_failure_does_not_break_chain():
     chain = ProviderChain([a])
     reply = await chain.generate("sys", [Message(role="user", content="x")])
     assert reply.provider == "a"
+
+
+@pytest.mark.asyncio
+async def test_llm_io_logging_records_request_and_response(caplog):
+    logger = logging.getLogger("simai_sidecar.llm.io")
+    old_disabled = logger.disabled
+    logger.disabled = False
+    caplog.set_level(logging.INFO, logger="simai_sidecar.llm.io")
+    try:
+        chain = ProviderChain([_FakeProvider("a")])
+        await chain.generate("sys", [Message(role="user", content="hi")])
+    finally:
+        logger.disabled = old_disabled
+
+    records = [
+        json.loads(r.message)
+        for r in caplog.records
+        if r.name == "simai_sidecar.llm.io"
+    ]
+    assert records[0]["event"] == "request"
+    assert records[0]["provider"] == "a"
+    assert records[0]["system"] == "sys"
+    assert records[0]["messages"] == [{"role": "user", "content": "hi"}]
+    assert records[1] == {
+        "event": "response",
+        "provider": "a",
+        "kind": "text",
+        "text": "hi from a",
+    }
+
+
+@pytest.mark.asyncio
+async def test_llm_io_logging_records_stream_response(caplog):
+    logger = logging.getLogger("simai_sidecar.llm.io")
+    old_disabled = logger.disabled
+    logger.disabled = False
+    caplog.set_level(logging.INFO, logger="simai_sidecar.llm.io")
+    try:
+        chain = ProviderChain([_FakeProvider("a")])
+        events = [
+            event
+            async for event in chain.stream_generate(
+                "sys", [Message(role="user", content="hi")]
+            )
+        ]
+    finally:
+        logger.disabled = old_disabled
+
+    assert isinstance(events[0], StreamStart)
+    records = [
+        json.loads(r.message)
+        for r in caplog.records
+        if r.name == "simai_sidecar.llm.io"
+    ]
+    assert records[0]["event"] == "request"
+    assert records[0]["stream"] is True
+    assert records[1] == {
+        "event": "response",
+        "provider": "a",
+        "kind": "stream",
+        "text": "hi from a",
+        "tool_calls": [],
+    }

@@ -26,7 +26,7 @@ def test_find_mods_folder_env_override_wins(tmp_path, monkeypatch):
     target = tmp_path / "custom_mods"
     target.mkdir()
     monkeypatch.setenv("SIMAI_MODS_DIR", str(target))
-    found, candidates = find_mods_folder()
+    found, _candidates = find_mods_folder()
     assert found == target
 
 
@@ -48,7 +48,7 @@ def test_find_mods_folder_wsl_searches_mnt_c_users(tmp_path, monkeypatch):
     expected.mkdir(parents=True)
     (user_a / "Documents").mkdir(parents=True)  # has no Mods
     monkeypatch.delenv("SIMAI_MODS_DIR", raising=False)
-    found, candidates = find_mods_folder(_wsl=True, _wsl_users_root=fake_root / "mnt" / "c" / "Users")
+    found, _candidates = find_mods_folder(_wsl=True, _wsl_users_root=fake_root / "mnt" / "c" / "Users")
     assert found == expected
 
 
@@ -58,5 +58,5 @@ def test_find_mods_folder_native_linux_default(tmp_path, monkeypatch):
     mods.mkdir(parents=True)
     monkeypatch.delenv("SIMAI_MODS_DIR", raising=False)
     monkeypatch.setenv("HOME", str(fake_home))
-    found, candidates = find_mods_folder(_wsl=False)
+    found, _candidates = find_mods_folder(_wsl=False)
     assert found == mods

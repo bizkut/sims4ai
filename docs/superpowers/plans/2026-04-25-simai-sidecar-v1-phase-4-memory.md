@@ -315,7 +315,7 @@ Expected: ModuleNotFoundError on `simai_sidecar.memory.simplemem`.
 
 `src/simai_sidecar/memory/simplemem.py`:
 ```python
-"""SimpleMem adapter — wraps simplemem_router with a per-scope client.
+"""SimpleMem adapter — wraps simplemem with a per-scope client.
 
 Designed so the simplemem PyPI package is a soft dep; when missing, construction
 raises ConfigError unless a client_factory is injected (used by tests).

@@ -1,6 +1,6 @@
 """SimpleMem adapter — wraps simplemem_router with a per-scope client.
 
-Designed so the simplemem PyPI package is a soft dep; when missing, construction
+Designed so the simplemem_router PyPI package is a soft dep; when missing, construction
 raises ConfigError unless a client_factory is injected (used by tests).
 """
 from __future__ import annotations
@@ -9,6 +9,8 @@ import asyncio
 import importlib
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +18,14 @@ from ..errors import ConfigError
 from .base import MemKey, Memory, ResetScope, Turn
 
 
-def _default_client_factory(storage_dir: Path) -> Callable[[MemKey], Any]:
+def _default_client_factory(
+    storage_dir: Path,
+    *,
+    api_key: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    embedding_model: str | None = None,
+) -> Callable[[MemKey], Any]:
     try:
         simplemem = importlib.import_module("simplemem_router")
     except ImportError as e:
@@ -26,11 +35,19 @@ def _default_client_factory(storage_dir: Path) -> Callable[[MemKey], Any]:
         ) from e
 
     storage_dir.mkdir(parents=True, exist_ok=True)
+    if embedding_model:
+        cfg = simplemem.get_config()
+        simplemem.set_config(replace(cfg, embedding_model=embedding_model))
 
     def _factory(scope: MemKey) -> Any:
         scope_dir = storage_dir / "_".join(scope)
         scope_dir.mkdir(parents=True, exist_ok=True)
-        return simplemem.create(storage_dir=str(scope_dir))
+        return simplemem.SimpleMemSystem(
+            api_key=api_key,
+            model=model,
+            base_url=base_url,
+            db_path=str(scope_dir),
+        )
 
     return _factory
 
@@ -43,11 +60,21 @@ class SimpleMemProvider:
         storage_dir: Path | str | None = None,
         client_factory: Callable[[MemKey], Any] | None = None,
         retention_days: int = 0,
+        api_key: str | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+        embedding_model: str | None = None,
     ) -> None:
         if client_factory is None:
             if storage_dir is None:
                 raise ConfigError("SimpleMemProvider requires storage_dir or client_factory")
-            self._factory = _default_client_factory(Path(storage_dir).expanduser())
+            self._factory = _default_client_factory(
+                Path(storage_dir).expanduser(),
+                api_key=api_key,
+                model=model,
+                base_url=base_url,
+                embedding_model=embedding_model,
+            )
         else:
             self._factory = client_factory
         self._clients: dict[MemKey, Any] = {}
@@ -62,13 +89,14 @@ class SimpleMemProvider:
     async def add(self, key: MemKey, turns: list[Turn], metadata: dict[str, Any] | None = None) -> None:
         _ = metadata
         ts = int(time.time())
+        timestamp = datetime.fromtimestamp(ts, tz=UTC).isoformat()
         if self._retention_days > 0:
             self._prune_expired(key, now=ts)
         client = self._get(key)
         # Run the (possibly blocking) library calls off the event loop.
         def _do() -> None:
             for t in turns:
-                client.add_dialogue(t.role, t.content, ts)
+                client.add_dialogue(t.role, t.content, timestamp)
             if hasattr(client, "finalize"):
                 client.finalize()
         await asyncio.to_thread(_do)
@@ -94,7 +122,7 @@ class SimpleMemProvider:
         client = self._get(key)
 
         def _do() -> str:
-            return client.ask(query)
+            return str(client.ask(query))
 
         text = await asyncio.to_thread(_do) or ""
         # SimpleMem returns a string; split into chunks scored by recency-as-1.0.

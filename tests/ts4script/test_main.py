@@ -187,3 +187,42 @@ def test_cmd_chat_posts_to_sidecar(fake_game, monkeypatch):
     assert req["body"]["player_message"] == "hi there"
     assert req["body"]["scope"]["sim_id"] == "1234"
     assert "*greets you*" in " ".join(cheat_outputs) or any("*greets" in x for x in cheat_outputs)
+
+
+def test_cmd_reset_accepts_scope(fake_game, monkeypatch):
+    received, cheat_outputs = fake_game
+
+    import ai_sim_mod.config as cfg_mod
+    importlib.reload(cfg_mod)
+    import ai_sim_mod.http_client as hc
+    importlib.reload(hc)
+    import ai_sim_mod.sim_context as sc
+    importlib.reload(sc)
+    import ai_sim_mod.chat_ui as cu
+    importlib.reload(cu)
+    assert cu is not None
+    import ai_sim_mod.main as m
+    importlib.reload(m)
+
+    monkeypatch.setattr(sc, "get_active_sim_info", _make_active_sim)
+    monkeypatch.setattr(m, "_derive_save_id", lambda: "save-1")
+
+    m.cmd_reset("save", _connection=None)
+
+    assert received["requests"], "sidecar received no request"
+    req = received["requests"][0]
+    assert req["path"] == "/v1/reset"
+    assert req["body"]["scope"] == "save"
+    assert any("scope=save" in x for x in cheat_outputs)
+
+
+def test_cmd_reset_rejects_bad_scope(fake_game):
+    received, cheat_outputs = fake_game
+
+    import ai_sim_mod.main as m
+    importlib.reload(m)
+
+    m.cmd_reset("planet", _connection=None)
+
+    assert received["requests"] == []
+    assert any("usage: ai.reset" in x for x in cheat_outputs)

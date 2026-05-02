@@ -74,15 +74,42 @@ provider = "simplemem"   # or "none" if you skip the simplemem extra
 autonomy = "suggest"     # off | observe | suggest | semi | full
 ```
 
+For an OpenAI-compatible endpoint, use `openai` in the chain and point `base_url` at the provider's `/v1` API:
+
+```toml
+[llm]
+chain = ["openai"]
+
+[llm.providers.openai]
+model          = "gpt-4o-mini"
+base_url       = "https://api.openai.com/v1"
+api_key        = "${OPENAI_API_KEY}"
+timeout_s      = 20
+supports_tools = true
+is_paid        = true
+```
+
+For local OpenAI-compatible servers, set `base_url` to their local `/v1` URL. If that model or server does not support tool calls, set `supports_tools = false`; SimAI will skip it for autonomous tool-use turns and fall through to the next eligible provider in the chain.
+
+To see the exact prompt messages sent to the selected LLM provider and the model response in the sidecar console and `~/.simai/sidecar.log`, opt in explicitly:
+
+```toml
+[logging]
+audit_llm_io = true
+```
+
+These logs can include player text, Sim context, recalled memories, tool results, and model output.
+
 ### 3. Provide credentials
 
 Create a `.env` file at the repo root (gitignored):
 
 ```env
 ANTHROPIC_API_KEY=sk-ant-...
+OPENAI_API_KEY=sk-...
 ```
 
-The Makefile passes this to `uv run` automatically. If you'd rather export it in your shell, do `export ANTHROPIC_API_KEY=...` instead.
+The Makefile passes this to `uv run` automatically. If you'd rather export keys in your shell, do `export ANTHROPIC_API_KEY=...` or `export OPENAI_API_KEY=...` instead.
 
 ### 4. Health check + run
 

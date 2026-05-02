@@ -201,8 +201,8 @@ share_household  = false
 
 [memory.providers.simplemem]
 storage_dir       = "~/.simai/data/memory"
-llm_provider      = "ollama"
-embedding_model   = "nomic-embed-text"
+llm_provider      = "openai"
+embedding_model   = "Qwen/Qwen3-Embedding-0.6B"
 modality          = "text"
 compression_every = 20
 retention_days    = 90
@@ -259,8 +259,8 @@ class LLMConfig(BaseModel):
 
 class SimpleMemConfig(BaseModel):
     storage_dir: str = "~/.simai/data/memory"
-    llm_provider: str = "ollama"
-    embedding_model: str = "nomic-embed-text"
+    llm_provider: str = "openai"
+    embedding_model: str = "Qwen/Qwen3-Embedding-0.6B"
     modality: Literal["text", "omni"] = "text"
     compression_every: int = 20
     retention_days: int = 90

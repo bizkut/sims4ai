@@ -4,7 +4,9 @@
 #   make <target>            run target with default settings
 #   make <target> VAR=value  override a variable
 #
-# All Python is run through `uv run` so it always picks up the project venv.
+# Sidecar Python is run through `uv run` so it picks up the project venv.
+# The Sims 4 mod build is separate: build.py locates Python 3.7 internally
+# and uses it only to compile Sims-loadable bytecode.
 
 # --- Variables (override on the command line) ------------------------------
 
@@ -110,7 +112,7 @@ stop:  ## Find and kill any running sidecar(s)
 
 .PHONY: build-mod
 build-mod:  ## Package sims4_ai_mod/ into SimAI.ts4script
-	cd $(MOD_BUILD_DIR) && $(PY) python build.py
+	cd $(MOD_BUILD_DIR) && python build.py
 
 .PHONY: install-mod
 install-mod: build-mod  ## Build + copy SimAI.ts4script into the Sims 4 Mods folder
