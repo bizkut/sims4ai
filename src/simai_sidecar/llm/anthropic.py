@@ -151,9 +151,9 @@ class AnthropicProvider:
                 for block in final.content or []:
                     if getattr(block, "type", None) == "tool_use":
                         tool_calls_acc.append({
-                            "id": block.id,
-                            "name": block.name,
-                            "args": dict(block.input or {}),
+                            "id": getattr(block, "id", ""),
+                            "name": getattr(block, "name", ""),
+                            "args": dict(getattr(block, "input", {}) or {}),
                         })
         except APIStatusError as e:
             raise ProviderError(

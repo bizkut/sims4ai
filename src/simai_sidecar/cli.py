@@ -134,7 +134,8 @@ def cmd_run(argv: list[str]) -> int:
     # SIGTERM is the polite kill signal (e.g. from systemd, docker stop).
     # SIGINT (Ctrl+C) raises KeyboardInterrupt → uvicorn shuts down cleanly →
     # atexit fires. SIGTERM doesn't, so handle it explicitly.
-    def _on_sigterm(_signum, _frame):
+    from typing import Any
+    def _on_sigterm(_signum: Any, _frame: Any) -> None:
         _remove_port_file()
         raise SystemExit(0)
     try:
