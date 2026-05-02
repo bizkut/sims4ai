@@ -17,9 +17,10 @@ from .pending import PendingRegistry
 from .state import AgentState
 
 
-def _wrap(node, deps: dict[str, Any]):
+def _wrap(node: Any, deps: dict[str, Any]) -> Any:
     async def _runner(state: AgentState) -> AgentState:
-        return await node(state, deps)
+        res = await node(state, deps)
+        return res if isinstance(res, AgentState) else AgentState.model_validate(res)
     return _runner
 
 
@@ -27,7 +28,7 @@ def _route_after_plan(state: AgentState) -> str:
     return "tools" if state.pending_tool_calls else "consolidate"
 
 
-def _build(deps: dict[str, Any], *, entry: str):
+def _build(deps: dict[str, Any], *, entry: str) -> Any:
     g = StateGraph(AgentState)
     g.add_node("recall", _wrap(recall_node, deps))
     g.add_node("plan", _wrap(plan_node, deps))
@@ -81,11 +82,11 @@ async def resume_graph(
 
 
 # Phase-5 compatibility: `run_graph` still works (no tools).
-async def run_graph(state, *, chain, memory):
+async def run_graph(state: AgentState, *, chain: Any, memory: MemoryProvider) -> AgentState:
     pending = PendingRegistry()
     return await run_until_pause(state, chain=chain, memory=memory, pending=pending)
 
 
-def build_graph():
+def build_graph() -> Any:
     # Returned for the smoke test in Phase 5; real callers use run_until_pause.
     return _build({"chain": None, "memory": None, "pending": PendingRegistry(), "cfg": None}, entry="recall")

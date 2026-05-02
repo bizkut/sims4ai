@@ -226,7 +226,8 @@ async def _chat_streaming(body: ChatRequest, app: FastAPI) -> StreamingResponse:
         sim_id=body.scope.sim_id,
     )
 
-    async def _gen():
+    from collections.abc import AsyncGenerator
+    async def _gen() -> AsyncGenerator[bytes, None]:
         memories = await mem_recall(
             memory,
             scope.as_key(),
@@ -261,9 +262,9 @@ async def _chat_streaming(body: ChatRequest, app: FastAPI) -> StreamingResponse:
                 payload = {"type": "delta", "text": ev.text}
             elif isinstance(ev, StreamToolCalls):
                 tool_calls = list(ev.tool_calls)
-                payload = {"type": "tool_calls", "tool_calls": ev.tool_calls}
+                payload = {"type": "tool_calls", "tool_calls": ev.tool_calls} # type: ignore
             elif isinstance(ev, StreamEnd):
-                payload = {"type": "end", "tool_calls": ev.tool_calls}
+                payload = {"type": "end", "tool_calls": ev.tool_calls} # type: ignore
             else:
                 continue
             yield f"data: {_json.dumps(payload)}\n\n".encode()
@@ -337,7 +338,7 @@ def build_app() -> FastAPI:
         return _error_response(exc, status=status)
 
     @app.get("/v1/health")
-    async def health() -> dict:
+    async def health() -> dict[str, Any]:
         return {
             "ok": True,
             "version": __version__,
@@ -375,7 +376,7 @@ def build_app() -> FastAPI:
         body: PlayerActionEvent,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
         x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
-    ) -> dict:
+    ) -> dict[str, Any]:
         _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         app.state.player_lock.record_player_action(
@@ -476,7 +477,7 @@ def build_app() -> FastAPI:
     async def status(
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
         x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
-    ) -> dict:
+    ) -> dict[str, Any]:
         _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         chain = app.state.llm_chain
@@ -492,7 +493,7 @@ def build_app() -> FastAPI:
         body: ResetRequest,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
         x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
-    ) -> dict:
+    ) -> dict[str, Any]:
         _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         # In v1 the player_id is sourced from .ts4script; treat it as opaque here.
@@ -508,7 +509,7 @@ def build_app() -> FastAPI:
         body: AutonomyRequest,
         x_simai_token: str | None = Header(default=None, alias="X-SimAI-Token"),
         x_simai_client: str | None = Header(default=None, alias="X-SimAI-Client"),
-    ) -> dict:
+    ) -> dict[str, Any]:
         _check_client_version(x_simai_client)
         _require_token(x_simai_token)
         cfg = app.state.cfg
